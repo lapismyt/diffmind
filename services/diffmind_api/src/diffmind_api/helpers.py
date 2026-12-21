@@ -1,0 +1,179 @@
+import time
+from datetime import UTC, datetime
+
+from diffmind_core.db import Change, PageTag, Tag, TrackedPage
+from diffmind_core.llm import LLMError, answer_question
+from fastapi import HTTPException, status
+from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from diffmind_api.llm import get_llm_client
+from diffmind_api.metrics import LLM_DURATION, LLM_REQUESTS
+from diffmind_api.models import PageOut, TagBrief
+
+
+def iso(dt: datetime | None) -> str | None:
+    return dt.isoformat() if dt is not None else None
+
+
+def page_to_out(
+    page: TrackedPage,
+    last_change_at: datetime | None = None,
+    tags: list[TagBrief] | None = None,
+) -> PageOut:
+    return PageOut(
+        id=page.id,
+        url=page.url,
+        title=page.title,
+        selector=page.selector,
+        ignore_patterns=list(page.ignore_patterns or []),
+        tags=tags or [],
+        interval_seconds=page.interval_seconds,
+        is_active=page.is_active,
+        notify_enabled=bool(page.notify_enabled),
+        next_check_at=iso(page.next_check_at),
+        last_checked_at=iso(page.last_checked_at),
+        last_status=page.last_status,
+        last_error=page.last_error,
+        created_at=iso(page.created_at),
+        last_change_at=iso(last_change_at),
+        baseline_reset_pending=bool(page.baseline_reset_pending),
+    )
+
+
+async def set_page_notify_enabled(
+    db_session: AsyncSession, page: TrackedPage, enabled: bool
+) -> None:
+    """Update page mute state and suppress pending changes on transitions.
+
+    Muting suppresses changes already waiting for delivery. Re-enabling also
+    closes changes accumulated while muted so only future changes notify.
+    """
+    previous = bool(page.notify_enabled)
+    page.notify_enabled = enabled
+    if enabled and previous:
+        return
+    now = datetime.now(UTC)
+    reason = (
+        "Notifications disabled for this page"
+        if not enabled
+        else "Notifications re-enabled; older pending changes suppressed"
+    )
+    await db_session.execute(
+        update(Change)
+        .where(
+            Change.page_id == page.id,
+            Change.notified_at.is_(None),
+        )
+        .values(
+            notified_at=now,
+            notification_error=reason,
+            notification_next_attempt_at=None,
+        )
+    )
+
+
+async def get_owned_page(
+    db_session: AsyncSession, user_id: int, page_id: int
+) -> TrackedPage:
+    result = await db_session.execute(
+        select(TrackedPage).where(
+            TrackedPage.id == page_id, TrackedPage.user_id == user_id
+        )
+    )
+    page = result.scalar_one_or_none()
+    if page is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Page not found"
+        )
+    return page
+
+
+async def last_change_map(
+    db_session: AsyncSession, page_ids: list[int]
+) -> dict[int, datetime]:
+    if not page_ids:
+        return {}
+    result = await db_session.execute(
+        select(Change.page_id, func.max(Change.created_at))
+        .where(Change.page_id.in_(page_ids))
+        .group_by(Change.page_id)
+    )
+    return {page_id: changed_at for page_id, changed_at in result.all()}
+
+
+async def tags_by_page(
+    db_session: AsyncSession, page_ids: list[int]
+) -> dict[int, list[TagBrief]]:
+    if not page_ids:
+        return {}
+    result = await db_session.execute(
+        select(PageTag.page_id, Tag)
+        .join(Tag, Tag.id == PageTag.tag_id)
+        .where(PageTag.page_id.in_(page_ids))
+        .order_by(func.lower(Tag.name), Tag.id)
+    )
+    tags: dict[int, list[TagBrief]] = {}
+    for page_id, tag in result.all():
+        tags.setdefault(page_id, []).append(
+            TagBrief(id=tag.id, name=tag.name, color=tag.color)
+        )
+    return tags
+
+
+async def get_owned_tags(
+    db_session: AsyncSession, user_id: int, tag_ids: list[int]
+) -> dict[int, Tag]:
+    if not tag_ids:
+        return {}
+    result = await db_session.execute(
+        select(Tag).where(Tag.id.in_(tag_ids), Tag.user_id == user_id)
+    )
+    tags = {tag.id: tag for tag in result.scalars().all()}
+    if len(tags) != len(set(tag_ids)):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Tag not found"
+        )
+    return tags
+
+
+async def ask_page_question(
+    db_session: AsyncSession, page: TrackedPage, question: str
+) -> str:
+    client = get_llm_client()
+    if not client.configured:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="AI features are not configured",
+        )
+
+    result = await db_session.execute(
+        select(Change)
+        .where(Change.page_id == page.id)
+        .order_by(Change.created_at.desc(), Change.id.desc())
+        .limit(12)
+    )
+    changes = result.scalars().all()
+    history = [
+        (change.created_at.isoformat(), change.diff, change.summary)
+        for change in changes
+    ]
+
+    started = time.perf_counter()
+    try:
+        answer = await answer_question(
+            client,
+            page_title=page.title,
+            url=page.url,
+            changes=history,
+            question=question,
+        )
+    except LLMError as exc:
+        LLM_REQUESTS.labels(operation="ask", status="error").inc()
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)
+        ) from exc
+    finally:
+        LLM_DURATION.labels(operation="ask").observe(time.perf_counter() - started)
+    LLM_REQUESTS.labels(operation="ask", status="ok").inc()
+    return answer

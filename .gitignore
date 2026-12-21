@@ -1,0 +1,43 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Ruff
+.ruff_cache
+
+# Ty
+.ty_cache
+
+# Virtual environments
+.venv
+
+# Environment
+.env
+.env.prod
+
+# Backups
+backups/
+
+# Rust
+services/scraper/target/
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+
+# Playwright
+frontend/playwright-report/
+frontend/test-results/
+frontend/tsconfig.tsbuildinfo
+
+# Pytest
+.pytest_cache

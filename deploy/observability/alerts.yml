@@ -1,0 +1,119 @@
+groups:
+  - name: diffmind-availability
+    rules:
+      - alert: DiffMindApiHighErrorRate
+        expr: |
+          sum(rate(diffmind_http_requests_total{status=~"5.."}[5m]))
+          /
+          clamp_min(sum(rate(diffmind_http_requests_total[5m])), 1)
+          > 0.05
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "DiffMind API 5xx rate is above 5%"
+          description: "More than 5% of API responses in the last 15 minutes failed with 5xx."
+
+      - alert: DiffMindTargetDown
+        expr: up{job=~"api|worker|scheduler"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "DiffMind target {{ $labels.job }} is down"
+          description: "Prometheus cannot scrape {{ $labels.job }} for more than 5 minutes."
+
+  - name: diffmind-queues
+    rules:
+      - alert: DiffMindPendingNotifications
+        expr: diffmind_pending_notifications > 50
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Telegram notification backlog is growing"
+          description: "{{ $value }} changes are waiting for notification delivery."
+
+      - alert: DiffMindPendingDigests
+        expr: diffmind_pending_digests > 50
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Telegram digest backlog is growing"
+          description: "{{ $value }} digests are waiting for delivery."
+
+      - alert: DiffMindDuePagesBacklog
+        expr: diffmind_due_pages > 50 and changes(diffmind_due_pages[15m]) == 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Due page checks are not being dispatched"
+          description: "{{ $value }} pages have been due for over 15 minutes without progress."
+
+      - alert: DiffMindSchedulerStalled
+        expr: |
+          sum(rate(diffmind_scheduler_dispatched_total[15m])) == 0
+          and max(diffmind_due_pages) > 0
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Scheduler has not dispatched any tasks"
+          description: "Pages are due but the scheduler dispatched nothing in the last 15 minutes."
+
+      - alert: DiffMindPendingEmails
+        expr: diffmind_pending_emails > 50
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Email outbox backlog is growing"
+          description: "{{ $value }} emails are waiting for delivery."
+
+  - name: diffmind-external
+    rules:
+      - alert: DiffMindLlmErrorRate
+        expr: |
+          sum(rate(diffmind_llm_requests_total{status="error"}[15m]))
+          /
+          clamp_min(sum(rate(diffmind_llm_requests_total[15m])), 1)
+          > 0.5
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "LLM requests are failing"
+          description: "More than half of LLM requests failed in the last 15 minutes."
+
+      - alert: DiffMindNotificationFailures
+        expr: increase(diffmind_notifications_total{status="failed"}[1h]) > 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Telegram notifications are failing"
+          description: "{{ $value }} notifications were permanently failed in the last hour."
+
+      - alert: DiffMindDigestFailures
+        expr: increase(diffmind_notification_digests_total{status="failed"}[1h]) > 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Telegram digests are failing"
+          description: "{{ $value }} digests were permanently failed in the last hour."
+
+      - alert: DiffMindPageCheckFailures
+        expr: |
+          sum(rate(diffmind_page_checks_total{status="error"}[15m]))
+          /
+          clamp_min(sum(rate(diffmind_page_checks_total[15m])), 1)
+          > 0.5
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Most page checks are failing"
+          description: "More than half of page checks failed in the last 15 minutes."

@@ -1,0 +1,313 @@
+name: diffmind
+
+x-python-common: &python-common
+  build:
+    context: ..
+    dockerfile: services/diffmind_api/Dockerfile
+  image: diffmind-python:latest
+  env_file:
+    - path: ../.env
+      required: false
+  environment: &common-env
+    DATABASE_URL: postgresql+asyncpg://diffmind:diffmind@postgres:5432/diffmind
+    RABBITMQ_URL: amqp://diffmind:diffmind@rabbitmq:5672//
+    REDIS_URL: redis://redis:6379/0
+    ECHO_SQL: ${ECHO_SQL:-0}
+    SCRAPER_URL: http://scraper:8001
+    API_URL: http://api:8000
+    INTERNAL_TOKEN: ${INTERNAL_TOKEN:-dev-internal-token}
+    JWT_SECRET: ${JWT_SECRET:-dev-jwt-secret-change-me}
+    TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+    TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:-diffmind_bot}
+    FRONTEND_URL: ${FRONTEND_URL:-http://localhost:8080}
+    LLM_BASE_URL: ${LLM_BASE_URL:-}
+    LLM_API_KEY: ${LLM_API_KEY:-}
+    LLM_MODEL: ${LLM_MODEL:-}
+    LLM_PROXY_URL: ${LLM_PROXY_URL:-}
+    CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080,http://localhost:5173}
+    PAGE_LOCK_TTL_SECONDS: ${PAGE_LOCK_TTL_SECONDS:-180}
+    PAGE_RETRY_BASE_SECONDS: ${PAGE_RETRY_BASE_SECONDS:-60}
+    NOTIFICATION_MAX_ATTEMPTS: ${NOTIFICATION_MAX_ATTEMPTS:-5}
+    NOTIFICATION_RETRY_BASE_SECONDS: ${NOTIFICATION_RETRY_BASE_SECONDS:-60}
+    RETENTION_ENABLED: ${RETENTION_ENABLED:-true}
+    RETENTION_DAYS: ${RETENTION_DAYS:-180}
+    RETENTION_MAX_CHANGES_PER_PAGE: ${RETENTION_MAX_CHANGES_PER_PAGE:-500}
+    RETENTION_INTERVAL_SECONDS: ${RETENTION_INTERVAL_SECONDS:-3600}
+    RETENTION_BATCH_SIZE: ${RETENTION_BATCH_SIZE:-1000}
+    LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    LOG_FORMAT: ${LOG_FORMAT:-json}
+    ACCESS_TOKEN_TTL_MINUTES: ${ACCESS_TOKEN_TTL_MINUTES:-15}
+    REFRESH_TOKEN_TTL_DAYS: ${REFRESH_TOKEN_TTL_DAYS:-30}
+    COOKIE_SECURE: ${COOKIE_SECURE:-false}
+    PASSWORD_RESET_ENABLED: ${PASSWORD_RESET_ENABLED:-false}
+    PASSWORD_RESET_TTL_MINUTES: ${PASSWORD_RESET_TTL_MINUTES:-60}
+    PASSWORD_RESET_COOLDOWN_SECONDS: ${PASSWORD_RESET_COOLDOWN_SECONDS:-60}
+    RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
+    RATE_LIMIT_LOGIN_PER_IP_PER_MINUTE: ${RATE_LIMIT_LOGIN_PER_IP_PER_MINUTE:-10}
+    RATE_LIMIT_LOGIN_PER_EMAIL_PER_MINUTE: ${RATE_LIMIT_LOGIN_PER_EMAIL_PER_MINUTE:-5}
+    RATE_LIMIT_REGISTER_PER_IP_PER_HOUR: ${RATE_LIMIT_REGISTER_PER_IP_PER_HOUR:-5}
+    RATE_LIMIT_EMAIL_PER_IP_PER_HOUR: ${RATE_LIMIT_EMAIL_PER_IP_PER_HOUR:-5}
+    RATE_LIMIT_AI_PER_USER_PER_HOUR: ${RATE_LIMIT_AI_PER_USER_PER_HOUR:-30}
+    RATE_LIMIT_CHECKS_PER_USER_PER_MINUTE: ${RATE_LIMIT_CHECKS_PER_USER_PER_MINUTE:-10}
+    RATE_LIMIT_PASSWORD_RESET_PER_IP_PER_MINUTE: ${RATE_LIMIT_PASSWORD_RESET_PER_IP_PER_MINUTE:-10}
+    RATE_LIMIT_REFRESH_PER_IP_PER_MINUTE: ${RATE_LIMIT_REFRESH_PER_IP_PER_MINUTE:-60}
+    RATE_LIMIT_VERIFY_PER_IP_PER_MINUTE: ${RATE_LIMIT_VERIFY_PER_IP_PER_MINUTE:-10}
+    MAX_PAGES_PER_USER: ${MAX_PAGES_PER_USER:-50}
+    TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-true}
+    PASSWORD_BREACH_CHECK_ENABLED: ${PASSWORD_BREACH_CHECK_ENABLED:-false}
+    HIBP_TIMEOUT_SECONDS: ${HIBP_TIMEOUT_SECONDS:-3}
+    METRICS_ENABLED: ${METRICS_ENABLED:-true}
+    METRICS_TOKEN: ${METRICS_TOKEN:-dev-metrics-token}
+    WORKER_METRICS_PORT: ${WORKER_METRICS_PORT:-9100}
+    SCHEDULER_METRICS_PORT: ${SCHEDULER_METRICS_PORT:-9101}
+    EMAIL_VERIFICATION_ENABLED: ${EMAIL_VERIFICATION_ENABLED:-false}
+    EMAIL_VERIFICATION_TOKEN_TTL_MINUTES: ${EMAIL_VERIFICATION_TOKEN_TTL_MINUTES:-1440}
+    EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS: ${EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS:-60}
+    EMAIL_MAX_ATTEMPTS: ${EMAIL_MAX_ATTEMPTS:-5}
+    EMAIL_RETRY_BASE_SECONDS: ${EMAIL_RETRY_BASE_SECONDS:-60}
+    EMAIL_LOCK_TTL_SECONDS: ${EMAIL_LOCK_TTL_SECONDS:-180}
+    SMTP_HOST: ${SMTP_HOST:-}
+    SMTP_PORT: ${SMTP_PORT:-587}
+    SMTP_USERNAME: ${SMTP_USERNAME:-}
+    SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+    SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-}
+    SMTP_FROM_NAME: ${SMTP_FROM_NAME:-DiffMind}
+    SMTP_STARTTLS: ${SMTP_STARTTLS:-true}
+    SMTP_SSL: ${SMTP_SSL:-false}
+    SMTP_TIMEOUT_SECONDS: ${SMTP_TIMEOUT_SECONDS:-15}
+  restart: unless-stopped
+
+services:
+  api:
+    <<: *python-common
+    command: >
+      sh -c "alembic upgrade head &&
+      granian --interface asgi diffmind_api.main:app
+      --host 0.0.0.0 --port 8000 --loop uvloop"
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      scraper:
+        condition: service_started
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/ready')\"",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  worker:
+    <<: *python-common
+    command: >
+      taskiq worker diffmind_worker.broker:broker diffmind_worker.tasks
+      --workers 1 --log-level INFO
+    depends_on:
+      api:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      scraper:
+        condition: service_started
+    expose:
+      - "9100"
+
+  scheduler:
+    <<: *python-common
+    command: python -m diffmind_worker.scheduler
+    depends_on:
+      api:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    expose:
+      - "9101"
+
+  bot:
+    <<: *python-common
+    command: python -m diffmind_tg_bot
+    depends_on:
+      api:
+        condition: service_healthy
+
+  scraper:
+    build:
+      context: ..
+      dockerfile: services/scraper/Dockerfile
+    image: diffmind-scraper:latest
+    environment:
+      CHROME_PATH: /usr/bin/chromium
+      SCRAPER_PORT: "8001"
+      SCRAPER_ALLOW_PRIVATE_NETWORKS: ${SCRAPER_ALLOW_PRIVATE_NETWORKS:-false}
+      RUST_LOG: ${RUST_LOG:-info}
+    # The scraper is only reachable on the internal Compose network.
+    expose:
+      - "8001"
+    shm_size: "1gb"
+    read_only: true
+    tmpfs:
+      - /tmp:size=2g,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 512
+    mem_limit: 2g
+    cpus: 2.0
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ..
+      dockerfile: frontend/Dockerfile
+    image: diffmind-frontend:latest
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: diffmind
+      POSTGRES_PASSWORD: diffmind
+      POSTGRES_DB: diffmind
+    volumes:
+      - pg_data:/var/lib/postgresql
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U diffmind -d diffmind"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:8-alpine
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  rabbitmq:
+    image: rabbitmq:4-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: diffmind
+      RABBITMQ_DEFAULT_PASS: diffmind
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+
+  # Optional local SMTP catcher. Start with:
+  #   docker compose -f deploy/docker-compose.dev.yml --profile mail up -d mailpit
+  # Web UI: http://localhost:8025
+  mailpit:
+    image: axllent/mailpit:latest
+    profiles: ["mail"]
+    ports:
+      - "8025:8025"
+      - "1025:1025"
+    restart: unless-stopped
+
+  # Optional monitoring stack:
+  #   docker compose -f deploy/docker-compose.dev.yml --profile observability up -d
+  # Prometheus: http://localhost:9090, Grafana: http://localhost:3000 (admin / admin)
+  prometheus:
+    image: prom/prometheus:latest
+    profiles: ["observability"]
+    environment:
+      METRICS_TOKEN: ${METRICS_TOKEN:-dev-metrics-token}
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus_data:/prometheus
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        printf "%s" "$$METRICS_TOKEN" > /tmp/metrics_token
+        exec /bin/prometheus --config.file=/etc/prometheus/prometheus.yml --storage.tsdb.path=/prometheus
+    ports:
+      - "9090:9090"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:latest
+    profiles: ["observability"]
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
+  adminer:
+    image: adminer:5
+    environment:
+      ADMINER_DEFAULT_SERVER: postgres
+      ADMINER_DEFAULT_DRIVER: pgsql
+      ADMINER_DESIGN: pepa-linha-dark
+    ports:
+      - "8081:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  nginx:
+    image: nginx:1.29-alpine
+    volumes:
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./nginx/security-headers.conf:/etc/nginx/snippets/security-headers.conf:ro
+    ports:
+      - "8080:80"
+    depends_on:
+      - api
+      - frontend
+    restart: unless-stopped
+
+volumes:
+  pg_data:
+  redis_data:
+  rabbitmq_data:
+  prometheus_data:
+  grafana_data:

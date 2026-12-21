@@ -1,0 +1,197 @@
+# Production stack. Run from the repository root:
+#   docker compose --env-file .env.prod -f deploy/docker-compose.prod.yml up -d --build
+# Required secrets in .env.prod: POSTGRES_PASSWORD, REDIS_PASSWORD,
+# RABBITMQ_PASSWORD, JWT_SECRET, INTERNAL_TOKEN, METRICS_TOKEN.
+
+name: diffmind-prod
+
+x-python-common: &python-common
+  build:
+    context: ..
+    dockerfile: services/diffmind_api/Dockerfile
+  image: diffmind-python:${IMAGE_TAG:-latest}
+  env_file:
+    - path: ../.env.prod
+      required: true
+  environment: &common-env
+    DATABASE_URL: postgresql+asyncpg://diffmind:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/diffmind
+    RABBITMQ_URL: amqp://diffmind:${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD}@rabbitmq:5672//
+    REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD}@redis:6379/0
+    SCRAPER_URL: http://scraper:8001
+    TRUST_PROXY_HEADERS: "true"
+    COOKIE_SECURE: "true"
+    METRICS_ENABLED: ${METRICS_ENABLED:-true}
+    LOG_FORMAT: ${LOG_FORMAT:-json}
+  restart: unless-stopped
+
+services:
+  api:
+    <<: *python-common
+    command: >
+      sh -c "alembic upgrade head &&
+      exec granian --interface asgi diffmind_api.main:app
+      --host 0.0.0.0 --port 8000 --loop uvloop"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      scraper:
+        condition: service_started
+    mem_limit: 512m
+    cpus: 1.0
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/ready')\"",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  worker:
+    <<: *python-common
+    command: >
+      taskiq worker diffmind_worker.broker:broker diffmind_worker.tasks
+      --workers 1 --log-level INFO
+    depends_on:
+      api:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      scraper:
+        condition: service_started
+    mem_limit: 512m
+    cpus: 1.0
+
+  scheduler:
+    <<: *python-common
+    command: python -m diffmind_worker.scheduler
+    depends_on:
+      api:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    mem_limit: 256m
+    cpus: 0.5
+
+  bot:
+    <<: *python-common
+    command: python -m diffmind_tg_bot
+    depends_on:
+      api:
+        condition: service_healthy
+    mem_limit: 256m
+    cpus: 0.5
+
+  scraper:
+    build:
+      context: ..
+      dockerfile: services/scraper/Dockerfile
+    image: diffmind-scraper:${IMAGE_TAG:-latest}
+    environment:
+      CHROME_PATH: /usr/bin/chromium
+      SCRAPER_PORT: "8001"
+      SCRAPER_ALLOW_PRIVATE_NETWORKS: "false"
+      RUST_LOG: ${RUST_LOG:-info}
+    expose:
+      - "8001"
+    shm_size: "1gb"
+    read_only: true
+    tmpfs:
+      - /tmp:size=2g,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 512
+    mem_limit: 2g
+    cpus: 2.0
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ..
+      dockerfile: frontend/Dockerfile
+    image: diffmind-frontend:${IMAGE_TAG:-latest}
+    mem_limit: 128m
+    restart: unless-stopped
+
+  nginx:
+    image: nginx:1.29-alpine
+    volumes:
+      - ./nginx/prod.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./nginx/security-headers.conf:/etc/nginx/snippets/security-headers.conf:ro
+      - ${TLS_CERTS_DIR:-./certs}:/etc/nginx/certs:ro
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    depends_on:
+      api:
+        condition: service_healthy
+      frontend:
+        condition: service_started
+    mem_limit: 128m
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: diffmind
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: diffmind
+    volumes:
+      - pg_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U diffmind -d diffmind"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    mem_limit: 1g
+    restart: unless-stopped
+
+  redis:
+    image: redis:8-alpine
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?set REDIS_PASSWORD}"]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD}
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    mem_limit: 256m
+    restart: unless-stopped
+
+  rabbitmq:
+    image: rabbitmq:4-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: diffmind
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD}
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+    mem_limit: 512m
+    restart: unless-stopped
+
+volumes:
+  pg_data:
+  redis_data:
+  rabbitmq_data:
