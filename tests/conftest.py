@@ -30,7 +30,8 @@ from sqlalchemy import text
 async def clean_state():
     statement = text(
         "TRUNCATE TABLE users, tracked_pages, snapshots, changes, email_messages, "
-        "notification_digests, tags, page_tags, refresh_sessions RESTART IDENTITY CASCADE"
+        "notification_digests, tags, page_tags, refresh_sessions, "
+        "recovery_codes RESTART IDENTITY CASCADE"
     )
     async with async_engine.begin() as connection:
         await connection.execute(statement)

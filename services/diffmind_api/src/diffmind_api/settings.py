@@ -12,6 +12,8 @@ class Settings(BaseSettings):
     log_format: str = "text"
 
     jwt_secret: str = "change-me-in-production"
+    totp_encryption_key: str = "ZGlmZm1pbmQtZGV2LXRvdHAta2V5LTAxMjM0NTY3ODk="
+    two_factor_challenge_ttl_seconds: int = 300
     access_token_ttl_minutes: int = 15
     refresh_token_ttl_days: int = 30
     cookie_secure: bool = False
@@ -48,6 +50,9 @@ class Settings(BaseSettings):
     rate_limit_password_reset_per_ip_per_minute: int = 10
     rate_limit_refresh_per_ip_per_minute: int = 60
     rate_limit_verify_per_ip_per_minute: int = 10
+    rate_limit_2fa_per_ip_per_minute: int = 10
+    rate_limit_2fa_per_user_per_minute: int = 5
+    rate_limit_2fa_manage_per_user_per_minute: int = 10
     max_pages_per_user: int = 50
     trust_proxy_headers: bool = False
     password_breach_check_enabled: bool = False

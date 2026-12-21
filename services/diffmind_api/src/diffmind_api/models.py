@@ -37,6 +37,7 @@ class UserOut(BaseModel):
     timezone: str | None = None
     tg_id: int | None = None
     email_verified: bool = True
+    totp_enabled: bool = False
 
 
 class UpdateUserRequest(BaseModel):
@@ -184,6 +185,40 @@ class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     expires_in: int
+
+
+class TwoFactorChallengeResponse(BaseModel):
+    two_factor_required: bool = True
+    challenge_token: str
+    expires_in: int
+
+
+class TwoFactorLoginRequest(BaseModel):
+    challenge_token: str = Field(min_length=16, max_length=2048)
+    code: SecretStr = Field(min_length=6, max_length=32)
+
+
+class TwoFactorSetupResponse(BaseModel):
+    secret: str
+    otpauth_uri: str
+
+
+class TwoFactorCodeRequest(BaseModel):
+    code: SecretStr = Field(min_length=6, max_length=32)
+
+
+class TwoFactorEnableResponse(BaseModel):
+    enabled: bool = True
+    recovery_codes: list[str]
+
+
+class TwoFactorDisableRequest(BaseModel):
+    password: SecretStr
+    code: SecretStr = Field(min_length=6, max_length=32)
+
+
+class RecoveryCodesResponse(BaseModel):
+    recovery_codes: list[str]
 
 
 class ForgotPasswordRequest(BaseModel):

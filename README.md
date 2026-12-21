@@ -152,6 +152,7 @@ Smoke scenario:
 | Variable                 | Default                          | Description                                      |
 | ------------------------ | -------------------------------- | ------------------------------------------------ |
 | `JWT_SECRET`             | dev value in compose             | Secret used to sign API access tokens            |
+| `TOTP_ENCRYPTION_KEY`    | dev value in compose             | Fernet key encrypting stored TOTP secrets; keep stable and set a unique value in production |
 | `ACCESS_TOKEN_TTL_MINUTES` | `15`                           | Access JWT lifetime                              |
 | `REFRESH_TOKEN_TTL_DAYS` | `30`                             | Refresh session lifetime                         |
 | `COOKIE_SECURE`          | `false`                          | Set `true` for HTTPS refresh cookies             |
@@ -168,6 +169,9 @@ Smoke scenario:
 | `RATE_LIMIT_PASSWORD_RESET_PER_IP_PER_MINUTE` | `10`       | Password reset submissions per IP per minute     |
 | `RATE_LIMIT_REFRESH_PER_IP_PER_MINUTE` | `60`             | Token refresh calls per IP per minute            |
 | `RATE_LIMIT_VERIFY_PER_IP_PER_MINUTE` | `10`              | Email verification submissions per IP per minute |
+| `RATE_LIMIT_2FA_PER_IP_PER_MINUTE` | `10`                  | Two-factor login attempts per IP per minute      |
+| `RATE_LIMIT_2FA_PER_USER_PER_MINUTE` | `5`                 | Two-factor login attempts per user per minute    |
+| `RATE_LIMIT_2FA_MANAGE_PER_USER_PER_MINUTE` | `10`           | 2FA setup/disable/recovery-code calls per user per minute |
 | `MAX_PAGES_PER_USER`     | `50`                             | Maximum tracked pages per user                   |
 | `TRUST_PROXY_HEADERS`    | `true` in Compose                | Trust `X-Real-IP` / `X-Forwarded-For` for limits |
 | `PASSWORD_BREACH_CHECK_ENABLED` | `false`                   | Check new passwords against Have I Been Pwned (k-anonymity, recommended in production) |
@@ -306,8 +310,31 @@ Account deletion
 (`DELETE /users/me` with `{ "password": "..." }`) re-checks the password, is rate-limited
 and immediately cascades to pages, snapshots, changes, sessions, notification digests
 and queued emails. It has
-no grace period and cannot be undone. TOTP/2FA is intentionally not part of this release
-and is planned as a separate stage.
+no grace period and cannot be undone.
+
+## Two-factor authentication (TOTP)
+
+Users can enable TOTP two-factor authentication in `/settings` using any standard
+authenticator app. Setup returns a one-time secret and `otpauth://` URI; the web UI
+renders a QR code locally in the browser. The secret is stored encrypted in the database
+with Fernet using `TOTP_ENCRYPTION_KEY`, and 2FA becomes active only after the user
+confirms a valid 6-digit code. Enabling generates ten single-use recovery codes that are
+shown once and stored only as hashes.
+
+When 2FA is enabled, `POST /auth/login` returns `202` with `two_factor_required: true`
+and a short-lived single-use `challenge_token` instead of creating a session.
+`POST /auth/login/2fa` accepts that token together with a TOTP code (±1 time step) or a
+recovery code and returns the normal access token and refresh cookie. TOTP codes cannot
+be replayed (`totp_last_used_step`), recovery codes are consumed atomically, and failed
+guesses are rate-limited per IP and per user.
+
+Endpoints: `POST /auth/2fa/setup`, `POST /auth/2fa/enable`, `POST /auth/2fa/disable`
+(requires password and a TOTP or recovery code), and
+`POST /auth/2fa/recovery-codes/regenerate` (requires password and a TOTP or recovery
+code). Enabling or disabling 2FA signs out all other sessions. Password reset and
+password change do **not** disable 2FA: the second factor is still required at the next
+login, so keep recovery codes safe. There is no "remember this device" option yet; a
+code is required on every new sign-in.
 
 ## Security hardening
 
@@ -375,7 +402,10 @@ internal bot endpoints require `Authorization: Bearer <access_token>`.
 
 - `GET /features` — public capability flags (`telegram_enabled`, `ai_enabled`,
   `password_reset_enabled`) derived from configured settings; no secrets are exposed
-- `POST /auth/register`, `POST /auth/login`
+- `POST /auth/register`, `POST /auth/login` — login returns `202` with a challenge when
+  2FA is enabled; complete it with `POST /auth/login/2fa`
+- `POST /auth/2fa/setup`, `POST /auth/2fa/enable`, `POST /auth/2fa/disable`,
+  `POST /auth/2fa/recovery-codes/regenerate` — manage TOTP two-factor authentication
 - `POST /auth/refresh` — rotate the refresh cookie and return a new access token
 - `POST /auth/logout` — revoke the current refresh session and clear the cookie
 - `POST /auth/verify-email`, `POST /auth/verify-email/resend`
@@ -559,9 +589,9 @@ deploy/                       Docker Compose, nginx and observability configurat
   pgvector-based retrieval over the whole history is a natural next step.
 - The observability stack and Mailpit are optional Compose profiles intended for
   local/staging use; use external SMTP and monitoring with the production Compose stack.
-- TOTP/2FA is not implemented yet and is planned as a separate stage, together with
+- 2FA has no "remember this device" option and does not support WebAuthn/passkeys;
   future scraper browser reuse, additional bot commands and page organization
-  enhancements.
+  enhancements remain separate stages.
 - SSRF protection is application-level; pair it with network egress restrictions for
   untrusted multi-tenant use.
 - Telegram delivery errors beyond retries and forbidden-chat unlinking are only surfaced

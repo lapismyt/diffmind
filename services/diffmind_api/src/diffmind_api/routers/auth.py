@@ -1,10 +1,10 @@
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from diffmind_core.db import RefreshSession, User
+from diffmind_core.db import RecoveryCode, RefreshSession, User
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from diffmind_api.db import DbSessionDep
@@ -23,11 +23,18 @@ from diffmind_api.models import (
     LoginRequest,
     PasswordActionResponse,
     PasswordResetResponse,
+    RecoveryCodesResponse,
     RegisterRequest,
     ResendVerificationRequest,
     ResetPasswordRequest,
     SessionOut,
     TokenResponse,
+    TwoFactorChallengeResponse,
+    TwoFactorCodeRequest,
+    TwoFactorDisableRequest,
+    TwoFactorEnableResponse,
+    TwoFactorLoginRequest,
+    TwoFactorSetupResponse,
     UserOut,
     VerifyEmailRequest,
 )
@@ -52,6 +59,18 @@ from diffmind_api.sessions import (
 )
 from diffmind_api.settings import settings
 from diffmind_api.timezones import apply_request_timezone, request_timezone
+from diffmind_api.totp import (
+    build_otpauth_uri,
+    consume_challenge_token,
+    create_challenge_token,
+    decode_challenge_token,
+    decrypt_secret,
+    encrypt_secret,
+    generate_secret,
+    replace_recovery_codes,
+    verify_and_consume_code,
+    verify_totp_code,
+)
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -102,7 +121,7 @@ async def register(
     return user
 
 
-@router.post("/login", response_model=TokenResponse)
+@router.post("/login", response_model=TokenResponse | TwoFactorChallengeResponse)
 async def login(
     req: LoginRequest,
     request: Request,
@@ -140,7 +159,72 @@ async def login(
                 "verification email."
             ),
         )
+    if user.totp_enabled_at is not None:
+        now = datetime.now(UTC)
+        challenge_token = await create_challenge_token(user.id, now=now)
+        response.status_code = status.HTTP_202_ACCEPTED
+        return TwoFactorChallengeResponse(
+            challenge_token=challenge_token,
+            expires_in=settings.two_factor_challenge_ttl_seconds,
+        )
     tokens = create_session(db_session, user.id, request)
+    apply_request_timezone(request, user)
+    await db_session.commit()
+    return _token_response(user.id, tokens.session.id, tokens.refresh_token, response)
+
+
+@router.post("/login/2fa", response_model=TokenResponse)
+async def login_two_factor(
+    req: TwoFactorLoginRequest,
+    request: Request,
+    response: Response,
+    db_session: DbSessionDep,
+) -> TokenResponse:
+    await enforce_rate_limit(
+        "2fa:ip",
+        client_ip(request),
+        settings.rate_limit_2fa_per_ip_per_minute,
+        60,
+    )
+    decoded = decode_challenge_token(req.challenge_token)
+    if decoded is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired two-factor challenge",
+        )
+    user_id, _jti = decoded
+    await enforce_rate_limit(
+        "2fa:user",
+        str(user_id),
+        settings.rate_limit_2fa_per_user_per_minute,
+        60,
+    )
+    result = await db_session.execute(
+        select(User).where(User.id == user_id).with_for_update()
+    )
+    user = result.scalar_one_or_none()
+    if user is None or user.totp_enabled_at is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired two-factor challenge",
+        )
+    now = datetime.now(UTC)
+    if not await verify_and_consume_code(
+        db_session, user, req.code.get_secret_value(), now=now
+    ):
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid authentication code",
+        )
+    consumed_user_id = await consume_challenge_token(req.challenge_token)
+    if consumed_user_id != user.id:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired two-factor challenge",
+        )
+    tokens = create_session(db_session, user.id, request, now=now)
     apply_request_timezone(request, user)
     await db_session.commit()
     return _token_response(user.id, tokens.session.id, tokens.refresh_token, response)
@@ -434,3 +518,165 @@ async def revoke_session(
     if was_current:
         clear_refresh_cookie(response)
     return response
+
+
+@router.post("/2fa/setup", response_model=TwoFactorSetupResponse)
+async def setup_two_factor(
+    auth: CurrentAuthDep,
+    db_session: DbSessionDep,
+) -> TwoFactorSetupResponse:
+    await enforce_rate_limit(
+        "2fa-manage:user",
+        str(auth.user.id),
+        settings.rate_limit_2fa_manage_per_user_per_minute,
+        60,
+    )
+    result = await db_session.execute(
+        select(User).where(User.id == auth.user.id).with_for_update()
+    )
+    user = result.scalar_one()
+    if user.totp_enabled_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Two-factor authentication is already enabled",
+        )
+    secret = generate_secret()
+    user.totp_secret_encrypted = encrypt_secret(secret)
+    user.totp_last_used_step = None
+    await db_session.commit()
+    return TwoFactorSetupResponse(
+        secret=secret,
+        otpauth_uri=build_otpauth_uri(secret, user.email),
+    )
+
+
+@router.post("/2fa/enable", response_model=TwoFactorEnableResponse)
+async def enable_two_factor(
+    req: TwoFactorCodeRequest,
+    auth: CurrentAuthDep,
+    db_session: DbSessionDep,
+) -> TwoFactorEnableResponse:
+    await enforce_rate_limit(
+        "2fa-manage:user",
+        str(auth.user.id),
+        settings.rate_limit_2fa_manage_per_user_per_minute,
+        60,
+    )
+    result = await db_session.execute(
+        select(User).where(User.id == auth.user.id).with_for_update()
+    )
+    user = result.scalar_one()
+    if user.totp_enabled_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Two-factor authentication is already enabled",
+        )
+    if user.totp_secret_encrypted is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Start two-factor setup first",
+        )
+    now = datetime.now(UTC)
+    secret = decrypt_secret(user.totp_secret_encrypted)
+    step = verify_totp_code(secret, req.code.get_secret_value(), now=now)
+    if step is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid authentication code",
+        )
+    user.totp_enabled_at = now
+    user.totp_last_used_step = step
+    recovery_codes = await replace_recovery_codes(db_session, user.id)
+    await revoke_all_sessions(
+        db_session, user.id, except_session_id=auth.session.id, now=now
+    )
+    await db_session.commit()
+    return TwoFactorEnableResponse(recovery_codes=recovery_codes)
+
+
+@router.post("/2fa/disable", status_code=status.HTTP_204_NO_CONTENT)
+async def disable_two_factor(
+    req: TwoFactorDisableRequest,
+    auth: CurrentAuthDep,
+    db_session: DbSessionDep,
+) -> Response:
+    await enforce_rate_limit(
+        "2fa-manage:user",
+        str(auth.user.id),
+        settings.rate_limit_2fa_manage_per_user_per_minute,
+        60,
+    )
+    result = await db_session.execute(
+        select(User).where(User.id == auth.user.id).with_for_update()
+    )
+    user = result.scalar_one()
+    if user.totp_enabled_at is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Two-factor authentication is not enabled",
+        )
+    if not verify_password(req.password.get_secret_value(), user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Current password is incorrect",
+        )
+    now = datetime.now(UTC)
+    if not await verify_and_consume_code(
+        db_session, user, req.code.get_secret_value(), now=now
+    ):
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid authentication code",
+        )
+    user.totp_secret_encrypted = None
+    user.totp_enabled_at = None
+    user.totp_last_used_step = None
+    await db_session.execute(
+        delete(RecoveryCode).where(RecoveryCode.user_id == user.id)
+    )
+    await revoke_all_sessions(
+        db_session, user.id, except_session_id=auth.session.id, now=now
+    )
+    await db_session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/2fa/recovery-codes/regenerate", response_model=RecoveryCodesResponse)
+async def regenerate_recovery_codes(
+    req: TwoFactorDisableRequest,
+    auth: CurrentAuthDep,
+    db_session: DbSessionDep,
+) -> RecoveryCodesResponse:
+    await enforce_rate_limit(
+        "2fa-manage:user",
+        str(auth.user.id),
+        settings.rate_limit_2fa_manage_per_user_per_minute,
+        60,
+    )
+    result = await db_session.execute(
+        select(User).where(User.id == auth.user.id).with_for_update()
+    )
+    user = result.scalar_one()
+    if user.totp_enabled_at is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Two-factor authentication is not enabled",
+        )
+    if not verify_password(req.password.get_secret_value(), user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Current password is incorrect",
+        )
+    now = datetime.now(UTC)
+    if not await verify_and_consume_code(
+        db_session, user, req.code.get_secret_value(), now=now
+    ):
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid authentication code",
+        )
+    recovery_codes = await replace_recovery_codes(db_session, user.id)
+    await db_session.commit()
+    return RecoveryCodesResponse(recovery_codes=recovery_codes)

@@ -4,6 +4,13 @@ export interface User {
   timezone: string | null;
   tg_id: number | null;
   email_verified: boolean;
+  totp_enabled: boolean;
+}
+
+export interface TwoFactorChallenge {
+  two_factor_required: true;
+  challenge_token: string;
+  expires_in: number;
 }
 
 export interface Session {

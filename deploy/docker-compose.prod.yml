@@ -1,7 +1,8 @@
 # Production stack. Run from the repository root:
 #   docker compose --env-file .env.prod -f deploy/docker-compose.prod.yml up -d --build
 # Required secrets in .env.prod: POSTGRES_PASSWORD, REDIS_PASSWORD,
-# RABBITMQ_PASSWORD, JWT_SECRET, INTERNAL_TOKEN, METRICS_TOKEN.
+# RABBITMQ_PASSWORD, JWT_SECRET, INTERNAL_TOKEN, METRICS_TOKEN,
+# TOTP_ENCRYPTION_KEY.
 
 name: diffmind-prod
 

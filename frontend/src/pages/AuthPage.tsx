@@ -2,7 +2,7 @@ import { FormEvent, useState } from "react";
 import { Link } from "react-router-dom";
 import { ApiError, api, errorMessage } from "../api";
 import BrandMark from "../components/BrandMark";
-import type { User } from "../types";
+import type { TwoFactorChallenge, User } from "../types";
 import { useFeatures } from "../useFeatures";
 
 interface Props {
@@ -19,13 +19,51 @@ export default function AuthPage({ onAuthed }: Props) {
   const [loading, setLoading] = useState(false);
   const [pendingEmail, setPendingEmail] = useState<string | null>(null);
   const [needsVerification, setNeedsVerification] = useState(false);
+  const [challengeToken, setChallengeToken] = useState<string | null>(null);
+  const [code, setCode] = useState("");
 
   async function login() {
-    const result = await api<{ access_token: string }>("/auth/login", {
-      method: "POST",
-      body: JSON.stringify({ email, password }),
-    });
+    const result = await api<{ access_token: string } | TwoFactorChallenge>(
+      "/auth/login",
+      {
+        method: "POST",
+        body: JSON.stringify({ email, password }),
+      },
+    );
+    if ("two_factor_required" in result) {
+      setChallengeToken(result.challenge_token);
+      setCode("");
+      setError(null);
+      setInfo(null);
+      return;
+    }
     onAuthed(result.access_token);
+  }
+
+  async function verifyCode(event: FormEvent) {
+    event.preventDefault();
+    if (!challengeToken) return;
+    setError(null);
+    setInfo(null);
+    setLoading(true);
+    try {
+      const result = await api<{ access_token: string }>("/auth/login/2fa", {
+        method: "POST",
+        body: JSON.stringify({ challenge_token: challengeToken, code }),
+      });
+      onAuthed(result.access_token);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function backToPassword() {
+    setChallengeToken(null);
+    setCode("");
+    setError(null);
+    setInfo(null);
   }
 
   async function handleSubmit(event: FormEvent) {
@@ -104,6 +142,52 @@ export default function AuthPage({ onAuthed }: Props) {
           >
             Back to sign in
           </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (challengeToken) {
+    return (
+      <div className="auth-wrap">
+        <div className="auth-card">
+          <div className="auth-brand-row">
+            <BrandMark size="lg" />
+            <div>
+              <h1 className="brand auth-brand">DiffMind</h1>
+              <p className="auth-tagline">Track pages. Catch changes.</p>
+            </div>
+          </div>
+          <h2 className="auth-title">Two-factor authentication</h2>
+          <p className="muted">
+            Enter the 6-digit code from your authenticator app, or one of your
+            recovery codes.
+          </p>
+          <form onSubmit={verifyCode} className="form" noValidate>
+            <label>
+              Authentication code
+              <input
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+                required
+                autoFocus
+                autoComplete="one-time-code"
+                placeholder="123456 or XXXX-XXXX"
+              />
+            </label>
+            {error ? <div className="alert error">{error}</div> : null}
+            <button className="btn btn-primary" type="submit" disabled={loading}>
+              {loading ? "Please wait..." : "Verify"}
+            </button>
+            <button
+              className="btn btn-ghost"
+              type="button"
+              onClick={backToPassword}
+              disabled={loading}
+            >
+              Back to sign in
+            </button>
+          </form>
         </div>
       </div>
     );
