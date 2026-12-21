@@ -31,7 +31,7 @@ async def clean_state():
     statement = text(
         "TRUNCATE TABLE users, tracked_pages, snapshots, changes, email_messages, "
         "notification_digests, tags, page_tags, refresh_sessions, "
-        "recovery_codes RESTART IDENTITY CASCADE"
+        "recovery_codes, change_embeddings RESTART IDENTITY CASCADE"
     )
     async with async_engine.begin() as connection:
         await connection.execute(statement)
@@ -49,6 +49,8 @@ def fake_services(monkeypatch):
         "selector_content": "Price: 100\nUpdated: 10:00",
         "calls": [],
         "llm_calls": [],
+        "embedding_calls": [],
+        "embedding_fail": False,
         "delay": 0.0,
         "fail_status": None,
         "llm_fail": False,
@@ -116,6 +118,37 @@ def fake_services(monkeypatch):
                 )
                 return
 
+            if self.path == "/v1/embeddings":
+                state["embedding_calls"].append(payload)
+                if state["embedding_fail"]:
+                    self._send_json(500, {"error": "embeddings unavailable"})
+                    return
+                inputs = payload.get("input")
+                if isinstance(inputs, str):
+                    inputs = [inputs]
+                vectors = []
+                for index, text in enumerate(inputs or []):
+                    lowered = str(text).lower()
+                    vectors.append(
+                        [
+                            1.0 if "price" in lowered else 0.0,
+                            1.0 if "title" in lowered else 0.0,
+                            1.0 if "stock" in lowered else 0.0,
+                            0.1,
+                        ]
+                    )
+                self._send_json(
+                    200,
+                    {
+                        "data": [
+                            {"index": index, "embedding": vector}
+                            for index, vector in enumerate(vectors)
+                        ],
+                        "model": payload.get("model"),
+                    },
+                )
+                return
+
             if self.path == "/v1/chat/completions":
                 state["llm_calls"].append(payload)
                 if state["llm_fail"]:
@@ -152,6 +185,17 @@ def fake_services(monkeypatch):
     monkeypatch.setattr(api_settings, "llm_api_key", "test-key")
     monkeypatch.setattr(api_settings, "llm_model", "fake-model")
     monkeypatch.setattr(api_settings, "llm_proxy_url", None)
+    monkeypatch.setattr(worker_settings, "embedding_base_url", f"{base_url}/v1")
+    monkeypatch.setattr(worker_settings, "embedding_api_key", "test-key")
+    monkeypatch.setattr(worker_settings, "embedding_model", "fake-embedding")
+    monkeypatch.setattr(worker_settings, "embedding_proxy_url", None)
+    monkeypatch.setattr(worker_settings, "embedding_batch_size", 20)
+    monkeypatch.setattr(worker_settings, "embedding_max_attempts", 3)
+    monkeypatch.setattr(worker_settings, "embedding_retry_base_seconds", 60)
+    monkeypatch.setattr(api_settings, "embedding_base_url", f"{base_url}/v1")
+    monkeypatch.setattr(api_settings, "embedding_api_key", "test-key")
+    monkeypatch.setattr(api_settings, "embedding_model", "fake-embedding")
+    monkeypatch.setattr(api_settings, "embedding_proxy_url", None)
 
     try:
         yield state

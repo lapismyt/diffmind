@@ -364,6 +364,9 @@ async def test_features_reflect_server_configuration(client, monkeypatch):
     monkeypatch.setattr(api_settings, "llm_base_url", None)
     monkeypatch.setattr(api_settings, "llm_api_key", None)
     monkeypatch.setattr(api_settings, "llm_model", None)
+    monkeypatch.setattr(api_settings, "embedding_base_url", None)
+    monkeypatch.setattr(api_settings, "embedding_api_key", None)
+    monkeypatch.setattr(api_settings, "embedding_model", None)
     monkeypatch.setattr(api_settings, "password_reset_enabled", False)
 
     disabled = await client.get("/features")
@@ -372,6 +375,7 @@ async def test_features_reflect_server_configuration(client, monkeypatch):
         "telegram_enabled": False,
         "ai_enabled": False,
         "password_reset_enabled": False,
+        "semantic_search_enabled": False,
     }
 
     monkeypatch.setattr(api_settings, "telegram_bot_token", "123456:bot-token")
@@ -384,6 +388,9 @@ async def test_features_reflect_server_configuration(client, monkeypatch):
     monkeypatch.setattr(api_settings, "llm_base_url", "https://llm.test/v1")
     monkeypatch.setattr(api_settings, "llm_api_key", "test-key")
     monkeypatch.setattr(api_settings, "llm_model", "test-model")
+    monkeypatch.setattr(api_settings, "embedding_base_url", "https://embed.test/v1")
+    monkeypatch.setattr(api_settings, "embedding_api_key", "test-key")
+    monkeypatch.setattr(api_settings, "embedding_model", "test-embedding")
     monkeypatch.setattr(api_settings, "password_reset_enabled", True)
 
     enabled = await client.get("/features")
@@ -392,6 +399,7 @@ async def test_features_reflect_server_configuration(client, monkeypatch):
         "telegram_enabled": True,
         "ai_enabled": True,
         "password_reset_enabled": True,
+        "semantic_search_enabled": True,
     }
 
     # AI is only considered available when all three LLM settings are present.

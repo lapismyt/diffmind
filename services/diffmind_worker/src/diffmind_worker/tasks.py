@@ -1,3 +1,4 @@
+import hashlib
 import html
 import logging
 import time
@@ -14,14 +15,21 @@ from aiogram import Bot
 from aiogram.exceptions import TelegramForbiddenError
 from diffmind_core.db import (
     Change,
+    ChangeEmbedding,
     EmailMessage,
     NotificationDigest,
     Snapshot,
     TrackedPage,
     User,
 )
+from diffmind_core.embeddings import (
+    EmbeddingClient,
+    EmbeddingConfig,
+    EmbeddingError,
+    change_embedding_text,
+)
 from diffmind_core.llm import LLMClient, LLMConfig, LLMError, summarize_change
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from diffmind_worker import metrics
@@ -74,6 +82,21 @@ def _llm_client() -> LLMClient:
             proxy_url=settings.llm_proxy_url,
         )
     )
+
+
+def _embedding_client() -> EmbeddingClient:
+    return EmbeddingClient(
+        EmbeddingConfig(
+            base_url=settings.embedding_base_url or settings.llm_base_url,
+            api_key=settings.embedding_api_key or settings.llm_api_key,
+            model=settings.embedding_model,
+            proxy_url=settings.embedding_proxy_url or settings.llm_proxy_url,
+        )
+    )
+
+
+def embedding_configured() -> bool:
+    return _embedding_client().configured
 
 
 async def _fetch_page(
@@ -402,6 +425,98 @@ async def _mark_notification_failed(
             )
             change.notification_next_attempt_at = now + timedelta(seconds=delay)
             metrics.NOTIFICATIONS.labels(status="retry").inc()
+
+
+async def _mark_embedding_failed(change_id: int, error: str) -> None:
+    now = datetime.now(UTC)
+    async with async_session_maker() as session, session.begin():
+        result = await session.execute(
+            select(Change).where(Change.id == change_id).with_for_update()
+        )
+        change = result.scalar_one_or_none()
+        if change is None:
+            return
+        change.embedding_attempts += 1
+        change.embedding_error = error[:2000]
+        if change.embedding_attempts >= settings.embedding_max_attempts:
+            change.embedding_next_attempt_at = None
+        else:
+            delay = settings.embedding_retry_base_seconds * (
+                2 ** (change.embedding_attempts - 1)
+            )
+            change.embedding_next_attempt_at = now + timedelta(seconds=delay)
+    metrics.EMBEDDINGS.labels(status="error").inc()
+    logger.warning("Embedding failed for change %s: %s", change_id, error)
+
+
+@broker.task(queue_name="embeddings")
+async def embed_change(change_id: int) -> None:
+    client = _embedding_client()
+    if not client.configured:
+        return
+    model = client.config.model or ""
+
+    async with async_session_maker() as session:
+        result = await session.execute(select(Change).where(Change.id == change_id))
+        change = result.scalar_one_or_none()
+        if change is None:
+            return
+        if change.embedding_attempts >= settings.embedding_max_attempts:
+            return
+        text = change_embedding_text(
+            change.diff,
+            change.summary,
+            max_chars=settings.embedding_max_input_chars,
+        )
+        content_hash = hashlib.sha256(text.encode()).hexdigest()
+        existing = await session.get(ChangeEmbedding, change_id)
+        if (
+            existing is not None
+            and existing.model == model
+            and existing.content_hash == content_hash
+        ):
+            return
+
+    started = time.perf_counter()
+    try:
+        vectors = await client.embed([text])
+    except EmbeddingError as exc:
+        await _mark_embedding_failed(change_id, str(exc))
+        return
+    finally:
+        metrics.EMBEDDING_DURATION.observe(time.perf_counter() - started)
+
+    async with async_session_maker() as session, session.begin():
+        result = await session.execute(
+            select(Change).where(Change.id == change_id).with_for_update()
+        )
+        change = result.scalar_one_or_none()
+        if change is None:
+            return
+        statement = (
+            pg_insert(ChangeEmbedding)
+            .values(
+                change_id=change_id,
+                embedding=vectors[0],
+                model=model,
+                content_hash=content_hash,
+            )
+            .on_conflict_do_update(
+                index_elements=[ChangeEmbedding.change_id],
+                set_={
+                    "embedding": vectors[0],
+                    "model": model,
+                    "content_hash": content_hash,
+                    "created_at": func.now(),
+                },
+            )
+        )
+        await session.execute(statement)
+        change.embedding_attempts = 0
+        change.embedding_error = None
+        change.embedding_next_attempt_at = None
+    metrics.EMBEDDINGS.labels(status="ok").inc()
+    logger.info("Embedded change %s", change_id)
 
 
 @broker.task(queue_name="notifications")

@@ -27,6 +27,7 @@ class FeaturesOut(BaseModel):
     telegram_enabled: bool
     ai_enabled: bool
     password_reset_enabled: bool
+    semantic_search_enabled: bool = False
 
 
 class UserOut(BaseModel):

@@ -28,6 +28,10 @@ class Settings(BaseSettings):
     llm_api_key: str | None = None
     llm_model: str | None = None
     llm_proxy_url: str | None = None
+    embedding_base_url: str | None = None
+    embedding_api_key: str | None = None
+    embedding_model: str | None = None
+    embedding_proxy_url: str | None = None
 
     cors_origins: str = "http://localhost:8080,http://localhost:5173"
 

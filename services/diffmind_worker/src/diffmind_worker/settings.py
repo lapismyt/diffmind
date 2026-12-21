@@ -28,6 +28,14 @@ class Settings(BaseSettings):
     llm_api_key: str | None = None
     llm_model: str | None = None
     llm_proxy_url: str | None = None
+    embedding_base_url: str | None = None
+    embedding_api_key: str | None = None
+    embedding_model: str | None = None
+    embedding_proxy_url: str | None = None
+    embedding_batch_size: int = 20
+    embedding_max_attempts: int = 5
+    embedding_retry_base_seconds: int = 60
+    embedding_max_input_chars: int = 8000
 
     scheduler_interval_seconds: float = 5.0
     scheduler_batch_size: int = 50

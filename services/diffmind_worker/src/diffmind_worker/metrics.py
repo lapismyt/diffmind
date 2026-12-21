@@ -85,6 +85,22 @@ PENDING_EMAILS = Gauge(
     "Emails waiting for delivery",
     registry=REGISTRY,
 )
+EMBEDDINGS = Counter(
+    "diffmind_embeddings_total",
+    "Embedding generation outcomes",
+    ["status"],
+    registry=REGISTRY,
+)
+EMBEDDING_DURATION = Histogram(
+    "diffmind_embedding_duration_seconds",
+    "Embedding generation duration in seconds",
+    registry=REGISTRY,
+)
+PENDING_EMBEDDINGS = Gauge(
+    "diffmind_pending_embeddings",
+    "Changes waiting for embedding generation",
+    registry=REGISTRY,
+)
 RETENTION_DELETED = Counter(
     "diffmind_retention_deleted_total",
     "Rows removed by the retention job",

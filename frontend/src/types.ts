@@ -113,4 +113,5 @@ export interface Features {
   telegram_enabled: boolean;
   ai_enabled: boolean;
   password_reset_enabled: boolean;
+  semantic_search_enabled: boolean;
 }

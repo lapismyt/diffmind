@@ -565,7 +565,9 @@ export default function PageDetailPage() {
         <section className="card ask-card">
           <h2>Ask AI about this page</h2>
           <p className="muted section-subtitle">
-            The assistant answers using the recorded change history of this page.
+            {features.semantic_search_enabled
+              ? "The assistant finds the most relevant moments in this page's history."
+              : "The assistant answers using the recorded change history of this page."}
           </p>
           <form className="form" onSubmit={handleAsk}>
             <textarea

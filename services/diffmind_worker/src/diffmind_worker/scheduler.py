@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 from diffmind_core.db import (
     Change,
+    ChangeEmbedding,
     EmailMessage,
     NotificationDigest,
     TrackedPage,
@@ -24,6 +25,8 @@ from diffmind_worker.retention import run_retention
 from diffmind_worker.settings import settings
 from diffmind_worker.tasks import (
     check_page,
+    embed_change,
+    embedding_configured,
     send_digest,
     send_email,
     send_notification,
@@ -255,6 +258,43 @@ async def dispatch_pending_emails() -> int:
     return len(email_ids)
 
 
+async def dispatch_pending_embeddings() -> int:
+    if not embedding_configured():
+        return 0
+    model = settings.embedding_model or ""
+    now = datetime.now(UTC)
+    change_ids: list[int] = []
+    claim_until = now + timedelta(seconds=settings.embedding_retry_base_seconds)
+    async with async_session_maker() as session, session.begin():
+        result = await session.execute(
+            select(Change)
+            .outerjoin(ChangeEmbedding, ChangeEmbedding.change_id == Change.id)
+            .where(
+                or_(
+                    ChangeEmbedding.change_id.is_(None),
+                    ChangeEmbedding.model != model,
+                ),
+                Change.embedding_attempts < settings.embedding_max_attempts,
+                or_(
+                    Change.embedding_next_attempt_at.is_(None),
+                    Change.embedding_next_attempt_at <= now,
+                ),
+            )
+            .order_by(Change.created_at)
+            .limit(settings.embedding_batch_size)
+            .with_for_update(skip_locked=True, of=Change)
+        )
+        for change in result.scalars().all():
+            change.embedding_next_attempt_at = claim_until
+            change_ids.append(change.id)
+
+    for change_id in change_ids:
+        await embed_change.kiq(change_id=change_id)
+    if change_ids:
+        metrics.SCHEDULER_DISPATCHED.labels(queue="embeddings").inc(len(change_ids))
+    return len(change_ids)
+
+
 async def update_backlog_gauges() -> None:
     now = datetime.now(UTC)
     async with async_session_maker() as session:
@@ -288,10 +328,27 @@ async def update_backlog_gauges() -> None:
             .select_from(NotificationDigest)
             .where(NotificationDigest.status == "pending")
         )
+        if embedding_configured():
+            pending_embeddings = await session.execute(
+                select(func.count())
+                .select_from(Change)
+                .outerjoin(ChangeEmbedding, ChangeEmbedding.change_id == Change.id)
+                .where(
+                    or_(
+                        ChangeEmbedding.change_id.is_(None),
+                        ChangeEmbedding.model != (settings.embedding_model or ""),
+                    ),
+                    Change.embedding_attempts < settings.embedding_max_attempts,
+                )
+            )
+            pending_embedding_count = int(pending_embeddings.scalar_one())
+        else:
+            pending_embedding_count = 0
     metrics.DUE_PAGES.set(int(due.scalar_one()))
     metrics.PENDING_NOTIFICATIONS.set(int(pending_notifications.scalar_one()))
     metrics.PENDING_EMAILS.set(int(pending_emails.scalar_one()))
     metrics.PENDING_DIGESTS.set(int(pending_digests.scalar_one()))
+    metrics.PENDING_EMBEDDINGS.set(pending_embedding_count)
 
 
 async def run_scheduler() -> None:
@@ -305,6 +362,7 @@ async def run_scheduler() -> None:
                 notifications = await dispatch_pending_notifications()
                 digests = await dispatch_pending_digests()
                 emails = await dispatch_pending_emails()
+                embeddings = await dispatch_pending_embeddings()
                 await update_backlog_gauges()
                 now = time.monotonic()
                 if (
@@ -317,14 +375,15 @@ async def run_scheduler() -> None:
                 ):
                     last_retention = now
                     await run_retention()
-                if pages or notifications or digests or emails:
+                if pages or notifications or digests or emails or embeddings:
                     logger.info(
-                        "Queued %s page checks, %s notifications, %s digests "
-                        "and %s emails",
+                        "Queued %s page checks, %s notifications, %s digests, "
+                        "%s emails and %s embeddings",
                         pages,
                         notifications,
                         digests,
                         emails,
+                        embeddings,
                     )
             except Exception:
                 logger.exception("Scheduler iteration failed")

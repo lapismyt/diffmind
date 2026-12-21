@@ -11,6 +11,7 @@ broker = AioPikaBroker(
         Queue(name="checks"),
         Queue(name="notifications"),
         Queue(name="emails"),
+        Queue(name="embeddings"),
     ],
     dead_letter_queue=Queue(name="taskiq.dead_letter"),
 )

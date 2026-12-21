@@ -38,7 +38,8 @@ PostgreSQL (due pages) ──> scheduler ──> RabbitMQ [checks] ──> worke
                                                                ├──> Rust scraper (headless Chromium)
                                                                ├──> PostgreSQL (snapshots, changes)
                                                                ├──> LLM (optional summary)
-                                                               └──> RabbitMQ [notifications] ──> worker ──> Telegram
+                                                               ├──> RabbitMQ [notifications] ──> worker ──> Telegram
+                                                               └──> RabbitMQ [embeddings] ──> worker ──> embeddings API ──> pgvector
 
 PostgreSQL (email outbox) ──> scheduler ──> RabbitMQ [emails] ──> worker ──> SMTP
 ```
@@ -77,10 +78,17 @@ Key design decisions:
   configured and hides unavailable controls: the Telegram linking card, AI summary and
   Ask AI panels, and the Forgot password link when password reset is disabled. Stored
   AI summaries remain visible as part of the change history.
+- Semantic Q&A uses an OpenAI-compatible Embeddings API (`EMBEDDING_BASE_URL`,
+  `EMBEDDING_API_KEY`, `EMBEDDING_MODEL`; falls back to the `LLM_*` base URL and key).
+  When configured, the worker stores one `vector` embedding per change in PostgreSQL
+  (pgvector) and Ask AI retrieves the most relevant changes by cosine distance before
+  answering. Embedding failures are retried with exponential backoff; when embeddings
+  are disabled or unavailable, Q&A falls back to the latest changes.
 
 ## Quick start (Docker Compose)
 
-Requirements: Docker with Compose v2.
+Requirements: Docker with Compose v2. Compose uses the `pgvector/pgvector:pg18`
+PostgreSQL image; the API migration enables the `vector` extension automatically.
 
 ```bash
 cp .env.example .env
@@ -188,6 +196,14 @@ Smoke scenario:
 | `LLM_API_KEY`            | empty                            | API key for the LLM provider                     |
 | `LLM_MODEL`              | empty                            | Chat model name                                  |
 | `LLM_PROXY_URL`          | empty                            | Optional HTTP/SOCKS proxy for LLM requests       |
+| `EMBEDDING_BASE_URL`     | empty (falls back to `LLM_BASE_URL`) | OpenAI-compatible embeddings base URL        |
+| `EMBEDDING_API_KEY`      | empty (falls back to `LLM_API_KEY`)  | API key for the embedding provider           |
+| `EMBEDDING_MODEL`        | empty                            | Embedding model; empty disables semantic search  |
+| `EMBEDDING_PROXY_URL`    | empty (falls back to `LLM_PROXY_URL`) | Optional HTTP/SOCKS proxy for embedding requests |
+| `EMBEDDING_BATCH_SIZE`   | `20`                             | Changes claimed per scheduler embedding dispatch |
+| `EMBEDDING_MAX_ATTEMPTS` | `5`                              | Embedding attempts before a change is given up   |
+| `EMBEDDING_RETRY_BASE_SECONDS` | `60`                        | Base delay for exponential embedding retries     |
+| `EMBEDDING_MAX_INPUT_CHARS` | `8000`                        | Max characters of a change sent to the embedder  |
 | `ECHO_SQL`               | `0`                              | Log SQL queries                                  |
 | `SCRAPER_ALLOW_PRIVATE_NETWORKS` | `false`                  | Disables SSRF blocking for local smoke tests only |
 | `PAGE_LOCK_TTL_SECONDS`  | `180`                            | TTL of the Redis lock around a page check        |
@@ -401,7 +417,8 @@ internal bot endpoints require `Authorization: Bearer <access_token>`.
 `Authorization: Bearer <METRICS_TOKEN>` and is disabled unless `METRICS_ENABLED=true`.
 
 - `GET /features` — public capability flags (`telegram_enabled`, `ai_enabled`,
-  `password_reset_enabled`) derived from configured settings; no secrets are exposed
+  `password_reset_enabled`, `semantic_search_enabled`) derived from configured
+  settings; no secrets are exposed
 - `POST /auth/register`, `POST /auth/login` — login returns `202` with a challenge when
   2FA is enabled; complete it with `POST /auth/login/2fa`
 - `POST /auth/2fa/setup`, `POST /auth/2fa/enable`, `POST /auth/2fa/disable`,
@@ -437,7 +454,8 @@ internal bot endpoints require `Authorization: Bearer <access_token>`.
   cross-page cursors return `400`)
 - `GET /changes/{id}`
 - `POST /changes/{id}/summarize`
-- `POST /pages/{id}/ask`
+- `POST /pages/{id}/ask` — answers from semantically relevant changes when embeddings
+  are configured, otherwise from the latest changes
 - Internal (header `X-Internal-Token`): `POST /internal/telegram/link`,
   `GET /internal/telegram/{tg_id}/pages`,
   `GET /internal/telegram/{tg_id}/settings`,
@@ -585,8 +603,9 @@ deploy/                       Docker Compose, nginx and observability configurat
 ## Limitations / next steps
 
 - Headless Chromium renders pages without authentication, cookies or anti-bot solving.
-- Q&A uses the latest changes of a page within a prompt context window; embeddings /
-  pgvector-based retrieval over the whole history is a natural next step.
+- Semantic Q&A uses a brute-force pgvector cosine scan over a page's (capped) change
+  history; it is intentionally simple and has no approximate-nearest-neighbour index.
+  When embeddings are unavailable it falls back to the latest changes.
 - The observability stack and Mailpit are optional Compose profiles intended for
   local/staging use; use external SMTP and monitoring with the production Compose stack.
 - 2FA has no "remember this device" option and does not support WebAuthn/passkeys;

@@ -1,15 +1,22 @@
+import logging
 import time
 from datetime import UTC, datetime
 
-from diffmind_core.db import Change, PageTag, Tag, TrackedPage
-from diffmind_core.llm import LLMError, answer_question
+from diffmind_core.db import Change, ChangeEmbedding, PageTag, Tag, TrackedPage
+from diffmind_core.embeddings import EmbeddingError
+from diffmind_core.llm import MAX_CHANGES_FOR_QA, LLMError, answer_question
 from fastapi import HTTPException, status
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from diffmind_api.llm import get_llm_client
+from diffmind_api.llm import get_embedding_client, get_llm_client
 from diffmind_api.metrics import LLM_DURATION, LLM_REQUESTS
 from diffmind_api.models import PageOut, TagBrief
+
+logger = logging.getLogger(__name__)
+
+MAX_SEMANTIC_CHANGES = 8
+MAX_RECENT_CHANGES = 4
 
 
 def iso(dt: datetime | None) -> str | None:
@@ -137,6 +144,49 @@ async def get_owned_tags(
     return tags
 
 
+async def _semantic_changes(
+    db_session: AsyncSession, page: TrackedPage, question: str
+) -> list[Change]:
+    client = get_embedding_client()
+    if not client.configured:
+        return []
+    started = time.perf_counter()
+    try:
+        vectors = await client.embed([question])
+    except EmbeddingError as exc:
+        LLM_REQUESTS.labels(operation="embedding", status="error").inc()
+        logger.warning("Falling back to recent changes for page %s: %s", page.id, exc)
+        return []
+    finally:
+        LLM_DURATION.labels(operation="embedding").observe(
+            time.perf_counter() - started
+        )
+    LLM_REQUESTS.labels(operation="embedding", status="ok").inc()
+    result = await db_session.execute(
+        select(Change)
+        .join(ChangeEmbedding, ChangeEmbedding.change_id == Change.id)
+        .where(
+            Change.page_id == page.id,
+            ChangeEmbedding.model == (client.config.model or ""),
+        )
+        .order_by(ChangeEmbedding.embedding.cosine_distance(vectors[0]))
+        .limit(MAX_SEMANTIC_CHANGES)
+    )
+    return list(result.scalars().all())
+
+
+async def _recent_changes(
+    db_session: AsyncSession, page_id: int, limit: int
+) -> list[Change]:
+    result = await db_session.execute(
+        select(Change)
+        .where(Change.page_id == page_id)
+        .order_by(Change.created_at.desc(), Change.id.desc())
+        .limit(limit)
+    )
+    return list(result.scalars().all())
+
+
 async def ask_page_question(
     db_session: AsyncSession, page: TrackedPage, question: str
 ) -> str:
@@ -147,13 +197,17 @@ async def ask_page_question(
             detail="AI features are not configured",
         )
 
-    result = await db_session.execute(
-        select(Change)
-        .where(Change.page_id == page.id)
-        .order_by(Change.created_at.desc(), Change.id.desc())
-        .limit(12)
-    )
-    changes = result.scalars().all()
+    semantic = await _semantic_changes(db_session, page, question)
+    if semantic:
+        recent = await _recent_changes(db_session, page.id, MAX_RECENT_CHANGES)
+        merged = {change.id: change for change in [*semantic, *recent]}
+        changes = sorted(
+            merged.values(),
+            key=lambda change: (change.created_at, change.id),
+            reverse=True,
+        )[:MAX_CHANGES_FOR_QA]
+    else:
+        changes = await _recent_changes(db_session, page.id, MAX_CHANGES_FOR_QA)
     history = [
         (change.created_at.isoformat(), change.diff, change.summary)
         for change in changes

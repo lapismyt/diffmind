@@ -6,6 +6,7 @@ const DISABLED: Features = {
   telegram_enabled: false,
   ai_enabled: false,
   password_reset_enabled: false,
+  semantic_search_enabled: false,
 };
 
 export function useFeatures(): Features {

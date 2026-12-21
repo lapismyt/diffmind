@@ -1,6 +1,7 @@
 import uuid
 from datetime import date, datetime, time
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     BigInteger,
     Boolean,
@@ -223,12 +224,24 @@ class Change(Base):
     notification_next_attempt_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=True
     )
+    embedding_attempts: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    embedding_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    embedding_next_attempt_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
     __table_args__ = (
         Index("ix_changes_page_created", "page_id", "created_at"),
+        Index(
+            "ix_changes_pending_embeddings",
+            "embedding_attempts",
+            "embedding_next_attempt_at",
+        ),
         Index(
             "ix_changes_pending_notifications",
             "notified_at",
@@ -383,3 +396,17 @@ class RecoveryCode(Base):
     )
 
     __table_args__ = (Index("ix_recovery_codes_user_used", "user_id", "used_at"),)
+
+
+class ChangeEmbedding(Base):
+    __tablename__ = "change_embeddings"
+
+    change_id: Mapped[int] = mapped_column(
+        ForeignKey("changes.id", ondelete="CASCADE"), primary_key=True
+    )
+    embedding: Mapped[list[float]] = mapped_column(Vector(), nullable=False)
+    model: Mapped[str] = mapped_column(String(128), nullable=False)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )

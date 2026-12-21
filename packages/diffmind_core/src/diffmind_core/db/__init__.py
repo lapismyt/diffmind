@@ -2,6 +2,7 @@ from diffmind_core.db.base import Base, metadata
 from diffmind_core.db.mixins import TimestampMixin
 from diffmind_core.db.models import (
     Change,
+    ChangeEmbedding,
     EmailMessage,
     NotificationDigest,
     PageTag,
@@ -16,6 +17,7 @@ from diffmind_core.db.models import (
 __all__ = [
     "Base",
     "Change",
+    "ChangeEmbedding",
     "EmailMessage",
     "NotificationDigest",
     "PageTag",
