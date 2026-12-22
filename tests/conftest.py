@@ -29,7 +29,7 @@ from sqlalchemy import text
 @pytest.fixture(autouse=True)
 async def clean_state():
     statement = text(
-        "TRUNCATE TABLE users, tracked_pages, snapshots, changes, email_messages, "
+        "TRUNCATE TABLE users, folders, tracked_pages, snapshots, changes, email_messages, "
         "notification_digests, tags, page_tags, refresh_sessions, "
         "recovery_codes, change_embeddings RESTART IDENTITY CASCADE"
     )

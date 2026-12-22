@@ -57,13 +57,24 @@ export interface Tag extends TagRef {
   page_count: number;
 }
 
+export interface FolderRef {
+  id: number;
+  name: string;
+}
+
+export interface Folder extends FolderRef {
+  page_count: number;
+}
+
 export interface Page {
   id: number;
   url: string;
   title: string | null;
+  display_name: string | null;
   selector: string | null;
   ignore_patterns: string[];
   tags: TagRef[];
+  folder: FolderRef | null;
   interval_seconds: number;
   is_active: boolean;
   notify_enabled: boolean;

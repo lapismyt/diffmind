@@ -2,7 +2,14 @@ import logging
 import time
 from datetime import UTC, datetime
 
-from diffmind_core.db import Change, ChangeEmbedding, PageTag, Tag, TrackedPage
+from diffmind_core.db import (
+    Change,
+    ChangeEmbedding,
+    Folder,
+    PageTag,
+    Tag,
+    TrackedPage,
+)
 from diffmind_core.embeddings import EmbeddingError
 from diffmind_core.llm import MAX_CHANGES_FOR_QA, LLMError, answer_question
 from fastapi import HTTPException, status
@@ -11,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from diffmind_api.llm import get_embedding_client, get_llm_client
 from diffmind_api.metrics import LLM_DURATION, LLM_REQUESTS
-from diffmind_api.models import PageOut, TagBrief
+from diffmind_api.models import FolderBrief, PageOut, TagBrief
 
 logger = logging.getLogger(__name__)
 
@@ -27,14 +34,17 @@ def page_to_out(
     page: TrackedPage,
     last_change_at: datetime | None = None,
     tags: list[TagBrief] | None = None,
+    folder: FolderBrief | None = None,
 ) -> PageOut:
     return PageOut(
         id=page.id,
         url=page.url,
         title=page.title,
+        display_name=page.display_name,
         selector=page.selector,
         ignore_patterns=list(page.ignore_patterns or []),
         tags=tags or [],
+        folder=folder,
         interval_seconds=page.interval_seconds,
         is_active=page.is_active,
         notify_enabled=bool(page.notify_enabled),
@@ -144,6 +154,38 @@ async def get_owned_tags(
     return tags
 
 
+async def get_owned_folder(
+    db_session: AsyncSession, user_id: int, folder_id: int
+) -> Folder:
+    result = await db_session.execute(
+        select(Folder).where(Folder.id == folder_id, Folder.user_id == user_id)
+    )
+    folder = result.scalar_one_or_none()
+    if folder is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Folder not found"
+        )
+    return folder
+
+
+async def folders_by_page(
+    db_session: AsyncSession, pages: list[TrackedPage]
+) -> dict[int, FolderBrief]:
+    folder_ids = {page.folder_id for page in pages if page.folder_id is not None}
+    if not folder_ids:
+        return {}
+    result = await db_session.execute(select(Folder).where(Folder.id.in_(folder_ids)))
+    folders = {
+        folder.id: FolderBrief(id=folder.id, name=folder.name)
+        for folder in result.scalars().all()
+    }
+    return {
+        page.id: folders[page.folder_id]
+        for page in pages
+        if page.folder_id is not None and page.folder_id in folders
+    }
+
+
 async def _semantic_changes(
     db_session: AsyncSession, page: TrackedPage, question: str
 ) -> list[Change]:
@@ -217,7 +259,7 @@ async def ask_page_question(
     try:
         answer = await answer_question(
             client,
-            page_title=page.title,
+            page_title=page.display_name or page.title,
             url=page.url,
             changes=history,
             question=question,

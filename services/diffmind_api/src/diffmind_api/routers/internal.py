@@ -9,6 +9,7 @@ from sqlalchemy import select, update
 from diffmind_api.db import DbSessionDep
 from diffmind_api.helpers import (
     ask_page_question,
+    folders_by_page,
     get_owned_page,
     last_change_map,
     page_to_out,
@@ -104,8 +105,15 @@ async def telegram_list_pages(tg_id: int, db_session: DbSessionDep) -> list[Page
     page_ids = [page.id for page in pages]
     changes = await last_change_map(db_session, page_ids)
     tags = await tags_by_page(db_session, page_ids)
+    folders = await folders_by_page(db_session, pages)
     return [
-        page_to_out(page, changes.get(page.id), tags.get(page.id, [])) for page in pages
+        page_to_out(
+            page,
+            changes.get(page.id),
+            tags.get(page.id, []),
+            folders.get(page.id),
+        )
+        for page in pages
     ]
 
 
@@ -140,7 +148,13 @@ async def telegram_set_page_notifications(
     await db_session.commit()
     changes = await last_change_map(db_session, [page.id])
     tags = await tags_by_page(db_session, [page.id])
-    return page_to_out(page, changes.get(page.id), tags.get(page.id, []))
+    folders = await folders_by_page(db_session, [page])
+    return page_to_out(
+        page,
+        changes.get(page.id),
+        tags.get(page.id, []),
+        folders.get(page.id),
+    )
 
 
 @router.get(

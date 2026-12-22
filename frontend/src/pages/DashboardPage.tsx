@@ -4,7 +4,15 @@ import { Link, useSearchParams } from "react-router-dom";
 import { api, errorMessage } from "../api";
 import TagChip from "../components/TagChip";
 import TagPicker from "../components/TagPicker";
-import type { Page, Tag, TagColor, TelegramLink, User } from "../types";
+import { pageLabel } from "../pageLabel";
+import type {
+  Folder,
+  Page,
+  Tag,
+  TagColor,
+  TelegramLink,
+  User,
+} from "../types";
 import { TAG_COLORS } from "../types";
 import { useFeatures } from "../useFeatures";
 
@@ -57,10 +65,12 @@ export default function DashboardPage() {
   const features = useFeatures();
   const [searchParams, setSearchParams] = useSearchParams();
   const [url, setUrl] = useState("");
+  const [displayName, setDisplayName] = useState("");
   const [selector, setSelector] = useState("");
   const [ignorePatterns, setIgnorePatterns] = useState("");
   const [intervalSeconds, setIntervalSeconds] = useState(3600);
   const [selectedCreateTagIds, setSelectedCreateTagIds] = useState<number[]>([]);
+  const [selectedCreateFolderId, setSelectedCreateFolderId] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [telegramLink, setTelegramLink] = useState<TelegramLink | null>(null);
@@ -69,6 +79,11 @@ export default function DashboardPage() {
   const [tagColor, setTagColor] = useState<TagColor>("blue");
   const [editingTagId, setEditingTagId] = useState<number | null>(null);
   const [tagError, setTagError] = useState<string | null>(null);
+  const [showFolderManager, setShowFolderManager] = useState(false);
+  const [folderName, setFolderName] = useState("");
+  const [editingFolderId, setEditingFolderId] = useState<number | null>(null);
+  const [folderError, setFolderError] = useState<string | null>(null);
+  const [selectedPageIds, setSelectedPageIds] = useState<number[]>([]);
 
   const q = searchParams.get("q") ?? "";
   const selectedTagIds = Array.from(
@@ -81,6 +96,9 @@ export default function DashboardPage() {
   );
   const rawStatus = searchParams.get("status") ?? "";
   const status = STATUS_VALUES.includes(rawStatus) ? rawStatus : "";
+  const rawFolder = searchParams.get("folder") ?? "";
+  const folderFilter =
+    rawFolder === "none" || /^[1-9]\d*$/.test(rawFolder) ? rawFolder : "";
   const rawSort = searchParams.get("sort") ?? "created";
   const rawOrder = searchParams.get("order") ?? "desc";
   const sortOption =
@@ -89,7 +107,11 @@ export default function DashboardPage() {
     ) ?? SORT_OPTIONS[0];
   const sortKey = sortOption.value;
   const hasFilters = Boolean(
-    q.trim() || selectedTagIds.length > 0 || status || sortKey !== "created:desc",
+    q.trim() ||
+    selectedTagIds.length > 0 ||
+    folderFilter ||
+    status ||
+    sortKey !== "created:desc",
   );
   const [searchInput, setSearchInput] = useState(q);
 
@@ -150,17 +172,30 @@ export default function DashboardPage() {
     queryKey: ["tags"],
     queryFn: () => api<Tag[]>("/tags"),
   });
+  const folders = useQuery<Folder[]>({
+    queryKey: ["folders"],
+    queryFn: () => api<Folder[]>("/folders"),
+  });
 
   const pageParams = new URLSearchParams();
   if (q.trim()) pageParams.set("q", q.trim());
   for (const tagId of selectedTagIds) pageParams.append("tag_id", String(tagId));
+  if (folderFilter === "none") pageParams.set("unfiled", "true");
+  else if (folderFilter) pageParams.set("folder_id", folderFilter);
   if (status) pageParams.set("status", status);
   pageParams.set("sort", sortOption.sort);
   pageParams.set("order", sortOption.order);
   const pagesPath = `/pages?${pageParams.toString()}`;
 
   const pages = useQuery<Page[]>({
-    queryKey: ["pages", q, selectedTagIds.join(","), status, sortKey],
+    queryKey: [
+      "pages",
+      q,
+      selectedTagIds.join(","),
+      folderFilter,
+      status,
+      sortKey,
+    ],
     queryFn: () => api<Page[]>(pagesPath),
     refetchInterval: 8000,
   });
@@ -175,24 +210,31 @@ export default function DashboardPage() {
         method: "POST",
         body: JSON.stringify({
           url,
+          display_name: displayName.trim() || null,
           selector: selector.trim() || null,
           ignore_patterns: ignorePatterns
             .split("\n")
             .map((line) => line.trim())
             .filter(Boolean),
           tag_ids: selectedCreateTagIds,
+          folder_id: selectedCreateFolderId
+            ? Number(selectedCreateFolderId)
+            : null,
           interval_seconds: intervalSeconds,
         }),
       }),
     onSuccess: () => {
       setUrl("");
+      setDisplayName("");
       setSelector("");
       setIgnorePatterns("");
       setSelectedCreateTagIds([]);
+      setSelectedCreateFolderId("");
       setFormError(null);
       setNotice("Page added. The first snapshot will be taken shortly.");
       queryClient.invalidateQueries({ queryKey: ["pages"] });
       queryClient.invalidateQueries({ queryKey: ["tags"] });
+      queryClient.invalidateQueries({ queryKey: ["folders"] });
     },
     onError: (err) => setFormError(errorMessage(err)),
   });
@@ -216,8 +258,8 @@ export default function DashboardPage() {
       queryClient.invalidateQueries({ queryKey: ["pages"] });
       setNotice(
         data.notify_enabled
-          ? `Notifications enabled for ${data.title || data.url}.`
-          : `Notifications muted for ${data.title || data.url}.`,
+          ? `Notifications enabled for ${pageLabel(data)}.`
+          : `Notifications muted for ${pageLabel(data)}.`,
       );
     },
     onError: (err) => setNotice(errorMessage(err)),
@@ -225,10 +267,105 @@ export default function DashboardPage() {
 
   const deletePage = useMutation({
     mutationFn: (pageId: number) => api(`/pages/${pageId}`, { method: "DELETE" }),
-    onSuccess: () => {
+    onSuccess: (_data, pageId) => {
+      setSelectedPageIds((previous) => previous.filter((id) => id !== pageId));
       queryClient.invalidateQueries({ queryKey: ["pages"] });
       queryClient.invalidateQueries({ queryKey: ["tags"] });
+      queryClient.invalidateQueries({ queryKey: ["folders"] });
     },
+  });
+
+  const renamePage = useMutation({
+    mutationFn: ({
+      pageId,
+      name,
+    }: {
+      pageId: number;
+      name: string | null;
+    }) =>
+      api<Page>(`/pages/${pageId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ display_name: name }),
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["pages"] });
+      queryClient.invalidateQueries({ queryKey: ["page"] });
+    },
+    onError: (err) => setNotice(errorMessage(err)),
+  });
+
+  const bulkAction = useMutation({
+    mutationFn: (payload: {
+      page_ids: number[];
+      action:
+        | "pause"
+        | "resume"
+        | "mute"
+        | "unmute"
+        | "move_folder"
+        | "add_tags"
+        | "remove_tags"
+        | "delete";
+      folder_id?: number | null;
+      tag_ids?: number[];
+    }) =>
+      api<{ updated: number; deleted: number }>("/pages/bulk", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }),
+    onSuccess: (data, variables) => {
+      setSelectedPageIds([]);
+      setNotice(
+        variables.action === "delete"
+          ? `Deleted ${data.deleted} ${data.deleted === 1 ? "page" : "pages"}.`
+          : `Updated ${data.updated} ${data.updated === 1 ? "page" : "pages"}.`,
+      );
+      queryClient.invalidateQueries({ queryKey: ["pages"] });
+      queryClient.invalidateQueries({ queryKey: ["tags"] });
+      queryClient.invalidateQueries({ queryKey: ["folders"] });
+    },
+    onError: (err) => setNotice(errorMessage(err)),
+  });
+
+  const saveFolder = useMutation({
+    mutationFn: (name: string) =>
+      editingFolderId !== null
+        ? api<Folder>(`/folders/${editingFolderId}`, {
+            method: "PATCH",
+            body: JSON.stringify({ name }),
+          })
+        : api<Folder>("/folders", {
+            method: "POST",
+            body: JSON.stringify({ name }),
+          }),
+    onSuccess: () => {
+      setFolderName("");
+      setEditingFolderId(null);
+      setFolderError(null);
+      queryClient.invalidateQueries({ queryKey: ["folders"] });
+      queryClient.invalidateQueries({ queryKey: ["pages"] });
+    },
+    onError: (err) => setFolderError(errorMessage(err)),
+  });
+
+  const removeFolder = useMutation({
+    mutationFn: (folderId: number) => api(`/folders/${folderId}`, { method: "DELETE" }),
+    onSuccess: (_data, folderId) => {
+      if (editingFolderId === folderId) {
+        setEditingFolderId(null);
+        setFolderName("");
+      }
+      if (selectedCreateFolderId === String(folderId)) {
+        setSelectedCreateFolderId("");
+      }
+      updateParams((params) => {
+        if (params.get("folder") === String(folderId)) params.delete("folder");
+      });
+      setFolderError(null);
+      queryClient.invalidateQueries({ queryKey: ["folders"] });
+      queryClient.invalidateQueries({ queryKey: ["pages"] });
+    },
+    onError: (err) => setFolderError(errorMessage(err)),
   });
 
   const saveTag = useMutation({
@@ -307,6 +444,41 @@ export default function DashboardPage() {
     saveTag.mutate({ name, color: tagColor });
   }
 
+  function handleFolderSubmit(event: FormEvent) {
+    event.preventDefault();
+    const name = folderName.trim();
+    if (!name) {
+      setFolderError("Folder name cannot be empty");
+      return;
+    }
+    saveFolder.mutate(name);
+  }
+
+  function togglePageSelection(pageId: number) {
+    setSelectedPageIds((previous) =>
+      previous.includes(pageId)
+        ? previous.filter((id) => id !== pageId)
+        : [...previous, pageId],
+    );
+  }
+
+  function handleBulkTagChange(value: string) {
+    if (!value) return;
+    const [action, rawTagId] = value.split(":");
+    const tagId = Number(rawTagId);
+    if (!Number.isInteger(tagId) || tagId <= 0) return;
+    bulkAction.mutate({
+      page_ids: selectedPageIds,
+      action: action === "remove" ? "remove_tags" : "add_tags",
+      tag_ids: [tagId],
+    });
+  }
+
+  const visiblePageIds = pages.data?.map((page) => page.id) ?? [];
+  const allVisibleSelected =
+    visiblePageIds.length > 0 &&
+    visiblePageIds.every((pageId) => selectedPageIds.includes(pageId));
+
   return (
     <div className="stack dashboard">
       <section className="card composer-card">
@@ -332,11 +504,12 @@ export default function DashboardPage() {
             />
           </label>
           <label className="span-4">
-            CSS selector (optional)
+            Display name (optional)
             <input
-              value={selector}
-              onChange={(e) => setSelector(e.target.value)}
-              placeholder="#content or .price"
+              value={displayName}
+              onChange={(e) => setDisplayName(e.target.value)}
+              maxLength={200}
+              placeholder="Pricing page"
             />
           </label>
           <label className="span-2">
@@ -352,14 +525,27 @@ export default function DashboardPage() {
               <option value={86400}>24 hours</option>
             </select>
           </label>
-          <label className="span-6">
-            Ignore patterns (optional, one regex per line)
-            <textarea
-              value={ignorePatterns}
-              onChange={(e) => setIgnorePatterns(e.target.value)}
-              rows={2}
-              placeholder={"^Updated:.*\n\\d{4}-\\d{2}-\\d{2}"}
+          <label className="span-4">
+            CSS selector (optional)
+            <input
+              value={selector}
+              onChange={(e) => setSelector(e.target.value)}
+              placeholder="#content or .price"
             />
+          </label>
+          <label className="span-2">
+            Folder (optional)
+            <select
+              value={selectedCreateFolderId}
+              onChange={(e) => setSelectedCreateFolderId(e.target.value)}
+            >
+              <option value="">No folder</option>
+              {folders.data?.map((folder) => (
+                <option key={folder.id} value={folder.id}>
+                  {folder.name}
+                </option>
+              ))}
+            </select>
           </label>
           <div className="form-field span-4">
             <span className="field-label">Tags (optional)</span>
@@ -370,6 +556,15 @@ export default function DashboardPage() {
               emptyText="No tags yet. Use Manage tags to create tags."
             />
           </div>
+          <label className="span-6">
+            Ignore patterns (optional, one regex per line)
+            <textarea
+              value={ignorePatterns}
+              onChange={(e) => setIgnorePatterns(e.target.value)}
+              rows={2}
+              placeholder={"^Updated:.*\n\\d{4}-\\d{2}-\\d{2}"}
+            />
+          </label>
           <button
             className="btn btn-primary composer-submit"
             type="submit"
@@ -452,14 +647,24 @@ export default function DashboardPage() {
               Search, filter by tag or status, and sort your trackers.
             </p>
           </div>
-          <button
-            className="btn btn-ghost"
-            type="button"
-            onClick={() => setShowTagManager((value) => !value)}
-            aria-expanded={showTagManager}
-          >
-            {showTagManager ? "Hide tag manager" : "Manage tags"}
-          </button>
+          <div className="row-actions">
+            <button
+              className="btn btn-ghost"
+              type="button"
+              onClick={() => setShowTagManager((value) => !value)}
+              aria-expanded={showTagManager}
+            >
+              {showTagManager ? "Hide tag manager" : "Manage tags"}
+            </button>
+            <button
+              className="btn btn-ghost"
+              type="button"
+              onClick={() => setShowFolderManager((value) => !value)}
+              aria-expanded={showFolderManager}
+            >
+              {showFolderManager ? "Hide folder manager" : "Manage folders"}
+            </button>
+          </div>
         </div>
         <div className="filter-grid">
           <label className="grow">
@@ -486,6 +691,26 @@ export default function DashboardPage() {
               <option value="active">Active</option>
               <option value="paused">Paused</option>
               <option value="error">Error</option>
+            </select>
+          </label>
+          <label>
+            Folder
+            <select
+              value={folderFilter}
+              onChange={(e) =>
+                updateParams((params) => {
+                  if (e.target.value) params.set("folder", e.target.value);
+                  else params.delete("folder");
+                })
+              }
+            >
+              <option value="">All folders</option>
+              <option value="none">Unfiled</option>
+              {folders.data?.map((folder) => (
+                <option key={folder.id} value={folder.id}>
+                  {folder.name}
+                </option>
+              ))}
             </select>
           </label>
           <label>
@@ -655,6 +880,93 @@ export default function DashboardPage() {
             </div>
           </div>
         ) : null}
+
+        {showFolderManager ? (
+          <div className="tag-manager">
+            <h3>{editingFolderId !== null ? "Edit folder" : "New folder"}</h3>
+            <form className="form row-form" onSubmit={handleFolderSubmit}>
+              <label className="grow">
+                Name
+                <input
+                  value={folderName}
+                  onChange={(e) => setFolderName(e.target.value)}
+                  maxLength={64}
+                  required
+                  placeholder="Pricing, News, Docs"
+                />
+              </label>
+              <button
+                className="btn btn-primary"
+                type="submit"
+                disabled={saveFolder.isPending}
+              >
+                {saveFolder.isPending
+                  ? "Saving..."
+                  : editingFolderId !== null
+                    ? "Save folder"
+                    : "Add folder"}
+              </button>
+              {editingFolderId !== null ? (
+                <button
+                  className="btn btn-ghost"
+                  type="button"
+                  onClick={() => {
+                    setEditingFolderId(null);
+                    setFolderName("");
+                    setFolderError(null);
+                  }}
+                >
+                  Cancel
+                </button>
+              ) : null}
+            </form>
+            {folderError ? <div className="alert error">{folderError}</div> : null}
+            <div className="tag-manage-list">
+              {folders.data?.map((folder) => (
+                <div key={folder.id} className="tag-manage-item">
+                  <span className="folder-chip">{folder.name}</span>
+                  <span className="muted small">
+                    {folder.page_count}{" "}
+                    {folder.page_count === 1 ? "page" : "pages"}
+                  </span>
+                  <button
+                    className="btn btn-ghost"
+                    type="button"
+                    onClick={() => {
+                      setEditingFolderId(folder.id);
+                      setFolderName(folder.name);
+                      setFolderError(null);
+                    }}
+                  >
+                    Rename
+                  </button>
+                  <button
+                    className="btn btn-danger"
+                    type="button"
+                    disabled={removeFolder.isPending}
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          `Delete folder "${folder.name}"? Its pages will become unfiled.`,
+                        )
+                      ) {
+                        removeFolder.mutate(folder.id);
+                      }
+                    }}
+                  >
+                    Delete folder
+                  </button>
+                </div>
+              ))}
+              {folders.data && folders.data.length === 0 ? (
+                <p className="muted small">
+                  No folders yet. Folders are a single level of organization; tags
+                  remain available for cross-cutting labels.
+                </p>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
       </section>
 
       <section className="stack pages-section">
@@ -667,7 +979,150 @@ export default function DashboardPage() {
               </p>
             ) : null}
           </div>
+          {visiblePageIds.length > 0 ? (
+            <label className="select-all">
+              <input
+                type="checkbox"
+                checked={allVisibleSelected}
+                onChange={() =>
+                  setSelectedPageIds(
+                    allVisibleSelected ? [] : visiblePageIds,
+                  )
+                }
+              />
+              Select all
+            </label>
+          ) : null}
         </div>
+        {selectedPageIds.length > 0 ? (
+          <div className="card bulk-bar" role="region" aria-label="Bulk actions">
+            <div className="bulk-summary">
+              <strong>{selectedPageIds.length}</strong> selected
+              <button
+                className="btn btn-ghost btn-sm"
+                type="button"
+                onClick={() => setSelectedPageIds([])}
+              >
+                Clear selection
+              </button>
+            </div>
+            <div className="row-actions bulk-actions">
+              <button
+                className="btn btn-sm"
+                type="button"
+                disabled={bulkAction.isPending}
+                onClick={() =>
+                  bulkAction.mutate({
+                    page_ids: selectedPageIds,
+                    action: "pause",
+                  })
+                }
+              >
+                Pause selected
+              </button>
+              <button
+                className="btn btn-sm"
+                type="button"
+                disabled={bulkAction.isPending}
+                onClick={() =>
+                  bulkAction.mutate({
+                    page_ids: selectedPageIds,
+                    action: "resume",
+                  })
+                }
+              >
+                Resume selected
+              </button>
+              <button
+                className="btn btn-sm"
+                type="button"
+                disabled={bulkAction.isPending}
+                onClick={() =>
+                  bulkAction.mutate({
+                    page_ids: selectedPageIds,
+                    action: "mute",
+                  })
+                }
+              >
+                Mute selected
+              </button>
+              <button
+                className="btn btn-sm"
+                type="button"
+                disabled={bulkAction.isPending}
+                onClick={() =>
+                  bulkAction.mutate({
+                    page_ids: selectedPageIds,
+                    action: "unmute",
+                  })
+                }
+              >
+                Unmute selected
+              </button>
+              <select
+                aria-label="Move selected pages to folder"
+                value=""
+                disabled={bulkAction.isPending}
+                onChange={(e) => {
+                  if (e.target.value === "") return;
+                  bulkAction.mutate({
+                    page_ids: selectedPageIds,
+                    action: "move_folder",
+                    folder_id:
+                      e.target.value === "none" ? null : Number(e.target.value),
+                  });
+                }}
+              >
+                <option value="">Move to folder...</option>
+                <option value="none">No folder</option>
+                {folders.data?.map((folder) => (
+                  <option key={folder.id} value={folder.id}>
+                    {folder.name}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="Tag selected pages"
+                value=""
+                disabled={bulkAction.isPending}
+                onChange={(e) => handleBulkTagChange(e.target.value)}
+              >
+                <option value="">Tags...</option>
+                {tags.data?.map((tag) => (
+                  <option key={`add-${tag.id}`} value={`add:${tag.id}`}>
+                    Add tag: {tag.name}
+                  </option>
+                ))}
+                {tags.data?.map((tag) => (
+                  <option key={`remove-${tag.id}`} value={`remove:${tag.id}`}>
+                    Remove tag: {tag.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                className="btn btn-sm btn-danger"
+                type="button"
+                disabled={bulkAction.isPending}
+                onClick={() => {
+                  if (
+                    window.confirm(
+                      `Delete ${selectedPageIds.length} selected ${
+                        selectedPageIds.length === 1 ? "page" : "pages"
+                      } and all their history?`,
+                    )
+                  ) {
+                    bulkAction.mutate({
+                      page_ids: selectedPageIds,
+                      action: "delete",
+                    });
+                  }
+                }}
+              >
+                Delete selected
+              </button>
+            </div>
+          </div>
+        ) : null}
         {pages.isLoading ? (
           <div className="card loading-card">
             <span className="spinner" aria-hidden="true" />
@@ -707,9 +1162,17 @@ export default function DashboardPage() {
             }${!page.notify_enabled ? " is-muted" : ""}`}
           >
             <div className="page-head">
+              <label className="page-select">
+                <input
+                  type="checkbox"
+                  checked={selectedPageIds.includes(page.id)}
+                  onChange={() => togglePageSelection(page.id)}
+                  aria-label={`Select ${pageLabel(page)}`}
+                />
+              </label>
               <div className="grow">
                 <Link to={`/pages/${page.id}`} className="page-title">
-                  {page.title || page.url}
+                  {pageLabel(page)}
                 </Link>
                 <div className="muted small break-all page-url">{page.url}</div>
                 {page.selector ? (
@@ -722,8 +1185,11 @@ export default function DashboardPage() {
                     Ignore patterns: {page.ignore_patterns.length}
                   </div>
                 ) : null}
-                {page.tags.length > 0 ? (
+                {page.folder || page.tags.length > 0 ? (
                   <div className="tag-row">
+                    {page.folder ? (
+                      <span className="folder-chip">{page.folder.name}</span>
+                    ) : null}
                     {page.tags.map((tag) => (
                       <TagChip key={tag.id} tag={tag} />
                     ))}
@@ -785,6 +1251,22 @@ export default function DashboardPage() {
                 disabled={toggleNotify.isPending}
               >
                 {page.notify_enabled ? "Mute" : "Unmute"}
+              </button>
+              <button
+                className="btn btn-sm"
+                onClick={() => {
+                  const next = window.prompt(
+                    "Display name (leave empty to use the scraped title)",
+                    page.display_name ?? page.title ?? "",
+                  );
+                  if (next === null) return;
+                  renamePage.mutate({
+                    pageId: page.id,
+                    name: next.trim() || null,
+                  });
+                }}
+              >
+                Rename
               </button>
               <button
                 className="btn btn-sm btn-danger"

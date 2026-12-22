@@ -9,11 +9,13 @@ import { Link, useParams } from "react-router-dom";
 import { api, errorMessage } from "../api";
 import TagChip from "../components/TagChip";
 import TagPicker from "../components/TagPicker";
+import { pageLabel } from "../pageLabel";
 import type {
   AskResponse,
   Change,
   ChangeListItem,
   ChangePage,
+  Folder,
   Page,
   Tag,
 } from "../types";
@@ -57,6 +59,8 @@ export default function PageDetailPage() {
   const [selectorInput, setSelectorInput] = useState("");
   const [ignoreInput, setIgnoreInput] = useState("");
   const [selectedTagIds, setSelectedTagIds] = useState<number[]>([]);
+  const [displayNameInput, setDisplayNameInput] = useState("");
+  const [folderIdInput, setFolderIdInput] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
 
 
@@ -70,6 +74,11 @@ export default function PageDetailPage() {
   const tags = useQuery<Tag[]>({
     queryKey: ["tags"],
     queryFn: () => api<Tag[]>("/tags"),
+    enabled: Number.isFinite(id),
+  });
+  const folders = useQuery<Folder[]>({
+    queryKey: ["folders"],
+    queryFn: () => api<Folder[]>("/folders"),
     enabled: Number.isFinite(id),
   });
 
@@ -116,6 +125,10 @@ export default function PageDetailPage() {
       setSelectorInput(page.data.selector ?? "");
       setIgnoreInput((page.data.ignore_patterns ?? []).join("\n"));
       setSelectedTagIds((page.data.tags ?? []).map((tag) => tag.id));
+      setDisplayNameInput(page.data.display_name ?? "");
+      setFolderIdInput(
+        page.data.folder ? String(page.data.folder.id) : "",
+      );
     }
     // Only initialize inputs when loading a different page, not on background polling.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -218,6 +231,24 @@ export default function PageDetailPage() {
     onError: (err) => setNotice(errorMessage(err)),
   });
 
+  const saveDetails = useMutation({
+    mutationFn: () =>
+      api<Page>(`/pages/${id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          display_name: displayNameInput.trim() || null,
+          folder_id: folderIdInput ? Number(folderIdInput) : null,
+        }),
+      }),
+    onSuccess: (data) => {
+      queryClient.setQueryData(["page", id], data);
+      setNotice("Page details updated.");
+      queryClient.invalidateQueries({ queryKey: ["pages"] });
+      queryClient.invalidateQueries({ queryKey: ["folders"] });
+    },
+    onError: (err) => setNotice(errorMessage(err)),
+  });
+
   const summarize = useMutation({
     mutationFn: (changeId: number) =>
       api<Change>(`/changes/${changeId}/summarize`, { method: "POST" }),
@@ -278,7 +309,7 @@ export default function PageDetailPage() {
         <div className="page-head">
           <div className="grow">
             <span className="eyebrow">Tracked page</span>
-            <h1 className="page-h1">{p.title || p.url}</h1>
+            <h1 className="page-h1">{pageLabel(p)}</h1>
             <a
               href={p.url}
               target="_blank"
@@ -290,8 +321,11 @@ export default function PageDetailPage() {
             {p.selector ? (
               <div className="muted small page-detail-line">Selector: {p.selector}</div>
             ) : null}
-            {p.tags.length > 0 ? (
+            {p.folder || p.tags.length > 0 ? (
               <div className="tag-row">
+                {p.folder ? (
+                  <span className="folder-chip">{p.folder.name}</span>
+                ) : null}
                 {p.tags.map((tag) => (
                   <TagChip key={tag.id} tag={tag} />
                 ))}
@@ -387,6 +421,54 @@ export default function PageDetailPage() {
       </section>
 
       <div className="settings-grid">
+        <section className="card">
+          <h2>Page details</h2>
+          <p className="muted section-subtitle">
+            Rename the page for notifications, summaries and Q&amp;A, and put it in
+            one optional folder.
+          </p>
+          <form
+            className="form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              saveDetails.mutate();
+            }}
+          >
+            <label>
+              Display name
+              <input
+                value={displayNameInput}
+                onChange={(e) => setDisplayNameInput(e.target.value)}
+                maxLength={200}
+                placeholder={p.title || "Pricing page"}
+              />
+            </label>
+            <label>
+              Folder
+              <select
+                value={folderIdInput}
+                onChange={(e) => setFolderIdInput(e.target.value)}
+              >
+                <option value="">No folder</option>
+                {folders.data?.map((folder) => (
+                  <option key={folder.id} value={folder.id}>
+                    {folder.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="row-actions">
+              <button
+                className="btn btn-primary"
+                type="submit"
+                disabled={saveDetails.isPending}
+              >
+                {saveDetails.isPending ? "Saving..." : "Save page details"}
+              </button>
+            </div>
+          </form>
+        </section>
+
         <section className="card">
           <h2>Comparison settings</h2>
           <p className="muted section-subtitle">

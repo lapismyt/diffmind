@@ -601,6 +601,7 @@ def test_digest_messages_split_long_digests_without_cutting_html():
         page = SimpleNamespace(
             id=page_id,
             title=f"Page {page_id} " + "x" * 80,
+            display_name=None,
             url=f"https://example.com/{page_id}",
         )
         for index in range(6):

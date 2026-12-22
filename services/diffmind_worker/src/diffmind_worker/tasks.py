@@ -326,7 +326,11 @@ async def _summarize_change(change_id: int) -> None:
         if row is None:
             return
         change, page = row
-        page_title, page_url, diff = page.title, page.url, change.diff
+        page_title, page_url, diff = (
+            page.display_name or page.title,
+            page.url,
+            change.diff,
+        )
 
     started = time.perf_counter()
     try:
@@ -549,7 +553,7 @@ async def send_notification(change_id: int) -> None:
                 return
             tg_id = user.tg_id
             user_id = user.id
-            title = page.title or page.url
+            title = page.display_name or page.title or page.url
             page_url = page.url
             page_id = page.id
             notify_enabled = bool(page.notify_enabled)
@@ -660,7 +664,7 @@ def _digest_messages(
     blocks = [f"<b>DiffMind — {kind_title}</b> ({period_date.isoformat()})"]
     for page, changes in groups.values():
         detail_url = f"{settings.frontend_url.rstrip('/')}/pages/{page.id}"
-        safe_title = html.escape(page.title or page.url)
+        safe_title = html.escape(page.display_name or page.title or page.url)
         safe_url = html.escape(detail_url, quote=True)
         blocks.append(
             f'\n<b>{safe_title}</b>\n<a href="{safe_url}">Open change history</a>'

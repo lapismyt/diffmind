@@ -115,6 +115,20 @@ class User(TimestampMixin, Base):
         return f"User(id={self.id!r}, email={self.email!r}, tg_id={self.tg_id!r})"
 
 
+class Folder(Base):
+    __tablename__ = "folders"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(64))
+
+    __table_args__ = (
+        Index("uq_folders_user_name_lower", "user_id", func.lower(name), unique=True),
+    )
+
+
 class Tag(TimestampMixin, Base):
     __tablename__ = "tags"
 
@@ -152,6 +166,10 @@ class TrackedPage(TimestampMixin, Base):
     )
     url: Mapped[str] = mapped_column(String(2048))
     title: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    display_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    folder_id: Mapped[int | None] = mapped_column(
+        ForeignKey("folders.id", ondelete="SET NULL"), nullable=True
+    )
     selector: Mapped[str | None] = mapped_column(String(512), nullable=True)
     ignore_patterns: Mapped[list[str]] = mapped_column(
         JSONB, default=list, server_default="[]", nullable=False
@@ -180,7 +198,10 @@ class TrackedPage(TimestampMixin, Base):
         Boolean, default=False, server_default="false", nullable=False
     )
 
-    __table_args__ = (Index("ix_tracked_pages_due", "is_active", "next_check_at"),)
+    __table_args__ = (
+        Index("ix_tracked_pages_due", "is_active", "next_check_at"),
+        Index("ix_tracked_pages_user_folder", "user_id", "folder_id"),
+    )
 
 
 class Snapshot(Base):

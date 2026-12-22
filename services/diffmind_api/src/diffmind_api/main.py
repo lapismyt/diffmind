@@ -21,6 +21,7 @@ from diffmind_api.routers import (
     auth,
     changes,
     features,
+    folders,
     internal,
     pages,
     tags,
@@ -57,6 +58,10 @@ FIELD_LABELS = {
     "name": "Name",
     "color": "Color",
     "tag_ids": "Tags",
+    "display_name": "Display name",
+    "folder_id": "Folder",
+    "page_ids": "Pages",
+    "action": "Action",
 }
 
 
@@ -248,6 +253,7 @@ app.include_router(auth.router)
 app.include_router(features.router)
 app.include_router(users.router)
 app.include_router(pages.router)
+app.include_router(folders.router)
 app.include_router(tags.router)
 app.include_router(changes.router)
 app.include_router(internal.router)

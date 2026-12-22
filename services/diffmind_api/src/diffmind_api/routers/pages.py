@@ -13,6 +13,8 @@ from sqlalchemy import delete, exists, func, or_, select
 
 from diffmind_api.db import DbSessionDep
 from diffmind_api.helpers import (
+    folders_by_page,
+    get_owned_folder,
     get_owned_page,
     get_owned_tags,
     last_change_map,
@@ -21,7 +23,10 @@ from diffmind_api.helpers import (
     tags_by_page,
 )
 from diffmind_api.models import (
+    MAX_TAGS_PER_PAGE,
     CheckQueuedResponse,
+    PageBulkRequest,
+    PageBulkResponse,
     PageCreate,
     PageOut,
     PageUpdate,
@@ -50,21 +55,34 @@ async def list_pages(
     db_session: DbSessionDep,
     q: Annotated[str | None, Query(max_length=200)] = None,
     tag_id: Annotated[list[int] | None, Query()] = None,
+    folder_id: Annotated[int | None, Query(ge=1)] = None,
+    unfiled: bool = False,
     status_filter: Annotated[
         Literal["active", "paused", "error"] | None, Query(alias="status")
     ] = None,
     sort: Literal["created", "last_checked", "last_change"] = "created",
     order: Literal["asc", "desc"] = "desc",
 ) -> list[PageOut]:
+    if folder_id is not None and unfiled:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Cannot filter by both folder_id and unfiled",
+        )
     query = select(TrackedPage).where(TrackedPage.user_id == user.id)
     if q and q.strip():
         pattern = f"%{_escape_like(q.strip())}%"
         query = query.where(
             or_(
+                TrackedPage.display_name.ilike(pattern, escape="\\"),
                 TrackedPage.title.ilike(pattern, escape="\\"),
                 TrackedPage.url.ilike(pattern, escape="\\"),
             )
         )
+    if folder_id is not None:
+        await get_owned_folder(db_session, user.id, folder_id)
+        query = query.where(TrackedPage.folder_id == folder_id)
+    elif unfiled:
+        query = query.where(TrackedPage.folder_id.is_(None))
     tag_ids = list(dict.fromkeys(tag_id or []))
     if tag_ids:
         matching_tag = (
@@ -102,8 +120,15 @@ async def list_pages(
     page_ids = [page.id for page in pages]
     changes = await last_change_map(db_session, page_ids)
     tags = await tags_by_page(db_session, page_ids)
+    folders = await folders_by_page(db_session, pages)
     return [
-        page_to_out(page, changes.get(page.id), tags.get(page.id, [])) for page in pages
+        page_to_out(
+            page,
+            changes.get(page.id),
+            tags.get(page.id, []),
+            folders.get(page.id),
+        )
+        for page in pages
     ]
 
 
@@ -129,10 +154,14 @@ async def create_page(
             ),
         )
     await get_owned_tags(db_session, user.id, req.tag_ids)
+    if req.folder_id is not None:
+        await get_owned_folder(db_session, user.id, req.folder_id)
     now = datetime.now(UTC)
     page = TrackedPage(
         user_id=user.id,
         url=str(req.url),
+        display_name=req.display_name,
+        folder_id=req.folder_id,
         selector=_clean_selector(req.selector),
         ignore_patterns=req.ignore_patterns,
         interval_seconds=req.interval_seconds,
@@ -146,7 +175,92 @@ async def create_page(
     await db_session.refresh(page)
     await db_session.commit()
     tags = await tags_by_page(db_session, [page.id])
-    return page_to_out(page, tags=tags.get(page.id, []))
+    folders = await folders_by_page(db_session, [page])
+    return page_to_out(page, tags=tags.get(page.id, []), folder=folders.get(page.id))
+
+
+@router.post("/bulk", response_model=PageBulkResponse)
+async def bulk_update_pages(
+    req: PageBulkRequest, user: CurrentUserDep, db_session: DbSessionDep
+) -> PageBulkResponse:
+    result = await db_session.execute(
+        select(TrackedPage)
+        .where(
+            TrackedPage.user_id == user.id,
+            TrackedPage.id.in_(req.page_ids),
+        )
+        .with_for_update()
+    )
+    pages = list(result.scalars().all())
+    if len(pages) != len(req.page_ids):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="One or more pages not found",
+        )
+
+    if req.action == "delete":
+        for page in pages:
+            await db_session.delete(page)
+        await db_session.commit()
+        return PageBulkResponse(updated=0, deleted=len(pages))
+
+    if req.action in ("pause", "resume"):
+        enabled = req.action == "resume"
+        now = datetime.now(UTC)
+        for page in pages:
+            page.is_active = enabled
+            if enabled:
+                page.next_check_at = now
+    elif req.action in ("mute", "unmute"):
+        enabled = req.action == "unmute"
+        for page in pages:
+            await set_page_notify_enabled(db_session, page, enabled)
+    elif req.action == "move_folder":
+        if req.folder_id is not None:
+            await get_owned_folder(db_session, user.id, req.folder_id)
+        for page in pages:
+            page.folder_id = req.folder_id
+    elif req.action in ("add_tags", "remove_tags"):
+        if not req.tag_ids:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Select at least one tag",
+            )
+        await get_owned_tags(db_session, user.id, req.tag_ids)
+        page_ids = [page.id for page in pages]
+        existing_result = await db_session.execute(
+            select(PageTag).where(PageTag.page_id.in_(page_ids))
+        )
+        existing: dict[int, set[int]] = {page_id: set() for page_id in page_ids}
+        for link in existing_result.scalars().all():
+            existing.setdefault(link.page_id, set()).add(link.tag_id)
+
+        if req.action == "add_tags":
+            for page_id in page_ids:
+                merged = existing.get(page_id, set()) | set(req.tag_ids)
+                if len(merged) > MAX_TAGS_PER_PAGE:
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        detail=f"At most {MAX_TAGS_PER_PAGE} tags are allowed per page",
+                    )
+                for tag_id in req.tag_ids:
+                    if tag_id not in existing.get(page_id, set()):
+                        db_session.add(PageTag(page_id=page_id, tag_id=tag_id))
+        else:
+            await db_session.execute(
+                delete(PageTag).where(
+                    PageTag.page_id.in_(page_ids),
+                    PageTag.tag_id.in_(req.tag_ids),
+                )
+            )
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Unsupported bulk action",
+        )
+
+    await db_session.commit()
+    return PageBulkResponse(updated=len(pages))
 
 
 @router.get("/{page_id}", response_model=PageOut)
@@ -156,7 +270,13 @@ async def get_page(
     page = await get_owned_page(db_session, user.id, page_id)
     changes = await last_change_map(db_session, [page.id])
     tags = await tags_by_page(db_session, [page.id])
-    return page_to_out(page, changes.get(page.id), tags.get(page.id, []))
+    folders = await folders_by_page(db_session, [page])
+    return page_to_out(
+        page,
+        changes.get(page.id),
+        tags.get(page.id, []),
+        folders.get(page.id),
+    )
 
 
 @router.patch("/{page_id}", response_model=PageOut)
@@ -167,6 +287,12 @@ async def update_page(
     previous_selector = page.selector
     previous_patterns = list(page.ignore_patterns or [])
 
+    if "display_name" in req.model_fields_set:
+        page.display_name = req.display_name
+    if "folder_id" in req.model_fields_set:
+        if req.folder_id is not None:
+            await get_owned_folder(db_session, user.id, req.folder_id)
+        page.folder_id = req.folder_id
     if "selector" in req.model_fields_set:
         page.selector = _clean_selector(req.selector)
     if "ignore_patterns" in req.model_fields_set and req.ignore_patterns is not None:
@@ -199,7 +325,13 @@ async def update_page(
     await db_session.commit()
     changes = await last_change_map(db_session, [page.id])
     tags = await tags_by_page(db_session, [page.id])
-    return page_to_out(page, changes.get(page.id), tags.get(page.id, []))
+    folders = await folders_by_page(db_session, [page])
+    return page_to_out(
+        page,
+        changes.get(page.id),
+        tags.get(page.id, []),
+        folders.get(page.id),
+    )
 
 
 @router.delete("/{page_id}", status_code=status.HTTP_204_NO_CONTENT)

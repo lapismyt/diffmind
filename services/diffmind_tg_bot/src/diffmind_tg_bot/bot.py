@@ -115,7 +115,9 @@ async def cmd_pages(message: Message) -> None:
 
     lines = ["<b>Tracked pages</b>"]
     for page in pages:
-        title = html.escape(page.get("title") or page["url"])
+        title = html.escape(
+            page.get("display_name") or page.get("title") or page["url"]
+        )
         url = html.escape(page["url"], quote=True)
         status = html.escape(page.get("last_status") or "pending")
         last_change = page.get("last_change_at")
@@ -216,7 +218,12 @@ async def _toggle_page_notifications(
         return
 
     page = response.json()
-    title = html.escape(page.get("title") or page.get("url") or f"#{page_id}")
+    title = html.escape(
+        page.get("display_name")
+        or page.get("title")
+        or page.get("url")
+        or f"#{page_id}"
+    )
     if enabled:
         await message.answer(
             f"Notifications enabled for <b>#{page_id}</b> {title}.",

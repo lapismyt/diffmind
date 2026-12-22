@@ -273,10 +273,29 @@ and their history are kept.
 The dashboard's **Search title or URL** box matches case-insensitively, while the tag
 chips, status selector and sort control narrow the page list server-side. Multiple
 selected tags use OR semantics (match a page carrying any selected tag). Filters are
-stored in the URL (`q`, repeated `tag`, `status`, `sort`/`order`), so a filtered view
-can be bookmarked or shared. Tags are created, renamed, recolored and deleted from the
-**Manage tags** panel, assigned while adding a page, and edited on the page detail
-screen.
+stored in the URL (`q`, repeated `tag`, `status`, `folder`, `sort`/`order`), so a
+filtered view can be bookmarked or shared. Tags are created, renamed, recolored and
+deleted from the **Manage tags** panel, assigned while adding a page, and edited on
+the page detail screen.
+
+## Folders, display names and bulk actions
+
+Each page can be named with an optional display name that is separate from the
+scraped page title. When set, the display name is used on the dashboard, page detail,
+search, notifications, digests, Telegram bot messages, AI summaries and page Q&A.
+Clearing it falls back to the scraped title.
+
+Folders are flat, one level deep, and optional: each page belongs to at most one
+folder. Each user can create up to 50 folders with names unique per user ignoring
+case. Deleting a folder keeps its pages and history, leaving them unfiled. Folders
+are created, renamed and deleted from the **Manage folders** panel, assigned while
+adding a page or in the **Page details** card, and filtered from the dashboard
+(`folder_id` or `unfiled` query parameters on `GET /pages`).
+
+Pages can be selected individually or with **Select all** for bulk actions: pause,
+resume, mute, unmute, move to a folder or remove from a folder, add tags, remove tags
+and delete. Bulk tag additions enforce the 10-tags-per-page limit for every selected
+page and the whole bulk request is transactional.
 
 ## Email verification flow
 
@@ -440,12 +459,19 @@ internal bot endpoints require `Authorization: Bearer <access_token>`.
 - `POST /users/me/telegram/link`, `DELETE /users/me/telegram/link`
 - `GET /tags`, `POST /tags`, `PATCH /tags/{id}`, `DELETE /tags/{id}` — manage tags
   (`page_count` is included in responses)
-- `GET /pages` — filters: `q` (title/URL search), repeatable `tag_id` (OR), `status`
-  (`active`, `paused`, `error`), `sort` (`created`, `last_checked`, `last_change`) and
-  `order` (`asc`, `desc`); page responses include their `tags`
-- `POST /pages`, `GET /pages/{id}`, `PATCH /pages/{id}`, `DELETE /pages/{id}` — page
-  responses include `notify_enabled`; setting it to `false` suppresses pending changes,
-  and re-enabling starts notifications for future changes only
+- `GET /folders`, `POST /folders`, `PATCH /folders/{id}`, `DELETE /folders/{id}` —
+  manage flat folders (`page_count` is included in responses; deleting a folder leaves
+  its pages unfiled)
+- `GET /pages` — filters: `q` (display name/title/URL search), repeatable `tag_id`
+  (OR), `folder_id`, `unfiled`, `status` (`active`, `paused`, `error`), `sort`
+  (`created`, `last_checked`, `last_change`) and `order` (`asc`, `desc`); page
+  responses include their `tags`, `folder` and `display_name`
+- `POST /pages`, `GET /pages/{id}`, `PATCH /pages/{id}`, `DELETE /pages/{id}` — accept
+  `display_name` and `folder_id`; page responses include `notify_enabled`; setting it
+  to `false` suppresses pending changes, and re-enabling starts notifications for
+  future changes only
+- `POST /pages/bulk` — apply `pause`, `resume`, `mute`, `unmute`, `move_folder`,
+  `add_tags`, `remove_tags` or `delete` to up to 200 owned pages in one transaction
 - `POST /pages/{id}/check` — queue an immediate check for an active page (`202 Accepted`,
   `409 Conflict` when paused)
 - `GET /pages/{id}/changes` — change history envelope `{ "items": [...], "next_cursor": "..." }`;

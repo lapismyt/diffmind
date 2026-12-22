@@ -156,6 +156,43 @@ class TagOut(TagBrief):
     page_count: int = 0
 
 
+MAX_FOLDERS_PER_USER = 50
+
+
+def _clean_folder_name(value: str) -> str:
+    name = value.strip()
+    if not name:
+        raise ValueError("Folder name cannot be empty")
+    return name
+
+
+class FolderCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        return _clean_folder_name(value)
+
+
+class FolderUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=64)
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str | None) -> str | None:
+        return _clean_folder_name(value) if value is not None else None
+
+
+class FolderBrief(BaseModel):
+    id: int
+    name: str
+
+
+class FolderOut(FolderBrief):
+    page_count: int = 0
+
+
 class RegisterRequest(BaseModel):
     email: EmailStr
     password: SecretStr = Field(min_length=8, max_length=128)
@@ -269,13 +306,27 @@ def _clean_ignore_patterns(patterns: list[str]) -> list[str]:
     return cleaned
 
 
+def _clean_display_name(value: str | None) -> str | None:
+    if value is None:
+        return None
+    name = value.strip()
+    return name or None
+
+
 class PageCreate(BaseModel):
     url: HttpUrl
+    display_name: str | None = Field(default=None, max_length=200)
     selector: str | None = Field(default=None, max_length=512)
     ignore_patterns: list[str] = Field(default_factory=list)
     tag_ids: list[int] = Field(default_factory=list)
+    folder_id: int | None = Field(default=None, ge=1)
     interval_seconds: int = Field(default=3600, ge=60, le=604800)
     notify_enabled: bool = True
+
+    @field_validator("display_name")
+    @classmethod
+    def validate_display_name(cls, value: str | None) -> str | None:
+        return _clean_display_name(value)
 
     @field_validator("ignore_patterns")
     @classmethod
@@ -289,12 +340,19 @@ class PageCreate(BaseModel):
 
 
 class PageUpdate(BaseModel):
+    display_name: str | None = Field(default=None, max_length=200)
     selector: str | None = Field(default=None, max_length=512)
     ignore_patterns: list[str] | None = None
     tag_ids: list[int] | None = None
+    folder_id: int | None = Field(default=None, ge=1)
     interval_seconds: int | None = Field(default=None, ge=60, le=604800)
     is_active: bool | None = None
     notify_enabled: bool | None = None
+
+    @field_validator("display_name")
+    @classmethod
+    def validate_display_name(cls, value: str | None) -> str | None:
+        return _clean_display_name(value)
 
     @field_validator("ignore_patterns")
     @classmethod
@@ -311,9 +369,11 @@ class PageOut(BaseModel):
     id: int
     url: str
     title: str | None = None
+    display_name: str | None = None
     selector: str | None = None
     ignore_patterns: list[str] = Field(default_factory=list)
     tags: list[TagBrief] = Field(default_factory=list)
+    folder: FolderBrief | None = None
     interval_seconds: int
     is_active: bool
     notify_enabled: bool = True
@@ -324,6 +384,47 @@ class PageOut(BaseModel):
     created_at: str | None = None
     last_change_at: str | None = None
     baseline_reset_pending: bool = False
+
+
+MAX_BULK_PAGES = 200
+BulkAction = Literal[
+    "pause",
+    "resume",
+    "mute",
+    "unmute",
+    "move_folder",
+    "add_tags",
+    "remove_tags",
+    "delete",
+]
+
+
+class PageBulkRequest(BaseModel):
+    page_ids: list[int] = Field(min_length=1, max_length=MAX_BULK_PAGES)
+    action: BulkAction
+    folder_id: int | None = Field(default=None, ge=1)
+    tag_ids: list[int] = Field(default_factory=list)
+
+    @field_validator("page_ids")
+    @classmethod
+    def validate_page_ids(cls, values: list[int]) -> list[int]:
+        cleaned: list[int] = []
+        for value in values:
+            if value <= 0:
+                raise ValueError("Page IDs must be positive")
+            if value not in cleaned:
+                cleaned.append(value)
+        return cleaned
+
+    @field_validator("tag_ids")
+    @classmethod
+    def validate_tag_ids(cls, value: list[int]) -> list[int]:
+        return _clean_tag_ids(value)
+
+
+class PageBulkResponse(BaseModel):
+    updated: int = 0
+    deleted: int = 0
 
 
 class CheckQueuedResponse(BaseModel):
