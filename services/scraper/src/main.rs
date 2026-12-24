@@ -1,7 +1,8 @@
 mod diff;
 mod extract;
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::env;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -21,7 +22,8 @@ use futures::StreamExt;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::time::sleep;
+use tokio::net::{TcpListener, lookup_host};
+use tokio::time::{self, sleep};
 use tracing::{info, warn};
 use url::Url;
 
@@ -152,15 +154,13 @@ async fn ensure_allowed_url(
         url::Host::Ipv4(ip) => vec![IpAddr::V4(ip)],
         url::Host::Ipv6(ip) => vec![IpAddr::V6(ip)],
         url::Host::Domain(domain) => {
-            let resolved = tokio::net::lookup_host((domain, port))
-                .await
-                .map_err(|err| {
-                    ApiError::new(
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        "dns_resolution_failed",
-                        format!("Could not resolve host '{domain}': {err}"),
-                    )
-                })?;
+            let resolved = lookup_host((domain, port)).await.map_err(|err| {
+                ApiError::new(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "dns_resolution_failed",
+                    format!("Could not resolve host '{domain}': {err}"),
+                )
+            })?;
             resolved.map(|address| address.ip()).collect()
         }
     };
@@ -210,11 +210,11 @@ async fn wait_for_selector(
     selector: &str,
     timeout: Duration,
 ) -> Result<(), ApiError> {
-    let deadline = tokio::time::Instant::now() + timeout;
+    let deadline = time::Instant::now() + timeout;
     loop {
         match page.find_element(selector).await {
             Ok(_) => return Ok(()),
-            Err(_) if tokio::time::Instant::now() < deadline => {
+            Err(_) if time::Instant::now() < deadline => {
                 sleep(Duration::from_millis(250)).await;
             }
             Err(err) => {
@@ -432,7 +432,7 @@ async fn check(
         .filter(|pattern| !pattern.is_empty())
         .collect::<Vec<_>>();
 
-    let (html, final_url) = tokio::time::timeout(state.timeout, render_page(&state, url, selector))
+    let (html, final_url) = time::timeout(state.timeout, render_page(&state, url, selector))
         .await
         .map_err(|_| {
             ApiError::new(
@@ -494,7 +494,7 @@ async fn main() {
         )
         .init();
 
-    let chrome_executable = std::env::var("CHROME_PATH")
+    let chrome_executable = env::var("CHROME_PATH")
         .ok()
         .filter(|value| !value.is_empty())
         .map(PathBuf::from);
@@ -503,7 +503,7 @@ async fn main() {
     }
 
     let allow_private_networks = matches!(
-        std::env::var("SCRAPER_ALLOW_PRIVATE_NETWORKS")
+        env::var("SCRAPER_ALLOW_PRIVATE_NETWORKS")
             .unwrap_or_default()
             .to_ascii_lowercase()
             .as_str(),
@@ -527,12 +527,12 @@ async fn main() {
         .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
         .with_state(state);
 
-    let port: u16 = std::env::var("SCRAPER_PORT")
+    let port: u16 = env::var("SCRAPER_PORT")
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(8001);
-    let addr = std::net::SocketAddr::from(([0, 0, 0, 0], port));
-    let listener = tokio::net::TcpListener::bind(addr)
+    let addr = SocketAddr::from(([0, 0, 0, 0], port));
+    let listener = TcpListener::bind(addr)
         .await
         .expect("failed to bind scraper port");
     info!(%addr, "diffmind-scraper listening");

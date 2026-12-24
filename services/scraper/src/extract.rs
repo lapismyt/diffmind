@@ -1,4 +1,4 @@
-use scraper::{Html, Selector};
+use scraper::{Html, Node, Selector};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -58,10 +58,10 @@ const BLOCK_TAGS: &[&str] = &[
 
 const CELL_TAGS: &[&str] = &["td", "th"];
 
-fn collect_text(node: ego_tree::NodeRef<'_, scraper::node::Node>, out: &mut String) {
+fn collect_text(node: ego_tree::NodeRef<'_, Node>, out: &mut String) {
     match node.value() {
-        scraper::node::Node::Text(text) => out.push_str(&text.text),
-        scraper::node::Node::Element(element) => {
+        Node::Text(text) => out.push_str(&text.text),
+        Node::Element(element) => {
             let name = element.name();
             if SKIP_TAGS.contains(&name) {
                 return;
@@ -118,23 +118,20 @@ pub fn extract(html: &str, selector: Option<&str>) -> Result<Extracted, ExtractE
         .unwrap_or_default();
 
     let mut raw = String::new();
-    match selector {
-        Some(css) => {
-            let parsed = Selector::parse(css).map_err(|_| ExtractError::InvalidSelector)?;
-            let element = document
-                .select(&parsed)
-                .next()
-                .ok_or(ExtractError::SelectorNotFound)?;
-            collect_text(*element, &mut raw);
-        }
-        None => {
-            let body_selector = Selector::parse("body").expect("static selector");
-            let root = document
-                .select(&body_selector)
-                .next()
-                .unwrap_or_else(|| document.root_element());
-            collect_text(*root, &mut raw);
-        }
+    if let Some(css) = selector {
+        let parsed = Selector::parse(css).map_err(|_| ExtractError::InvalidSelector)?;
+        let element = document
+            .select(&parsed)
+            .next()
+            .ok_or(ExtractError::SelectorNotFound)?;
+        collect_text(*element, &mut raw);
+    } else {
+        let body_selector = Selector::parse("body").expect("static selector");
+        let root = document
+            .select(&body_selector)
+            .next()
+            .unwrap_or_else(|| document.root_element());
+        collect_text(*root, &mut raw);
     }
 
     let text = normalize(&raw);
