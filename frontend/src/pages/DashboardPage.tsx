@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FormEvent, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, errorMessage } from "../api";
+import { ConfirmDialog, PromptDialog } from "../components/Dialog";
 import TagChip from "../components/TagChip";
 import TagPicker from "../components/TagPicker";
 import { pageLabel } from "../pageLabel";
@@ -84,6 +85,14 @@ export default function DashboardPage() {
   const [editingFolderId, setEditingFolderId] = useState<number | null>(null);
   const [folderError, setFolderError] = useState<string | null>(null);
   const [selectedPageIds, setSelectedPageIds] = useState<number[]>([]);
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    danger?: boolean;
+    action: () => void;
+  } | null>(null);
+  const [renameTarget, setRenameTarget] = useState<Page | null>(null);
 
   const q = searchParams.get("q") ?? "";
   const selectedTagIds = Array.from(
@@ -858,15 +867,15 @@ export default function DashboardPage() {
                     className="btn btn-danger"
                     type="button"
                     disabled={removeTag.isPending}
-                    onClick={() => {
-                      if (
-                        window.confirm(
-                          `Delete tag "${tag.name}"? Pages will keep their other tags.`,
-                        )
-                      ) {
-                        removeTag.mutate(tag.id);
-                      }
-                    }}
+                    onClick={() =>
+                      setPendingConfirm({
+                        title: "Delete tag",
+                        message: `Delete tag "${tag.name}"? Pages will keep their other tags.`,
+                        confirmLabel: "Delete tag",
+                        danger: true,
+                        action: () => removeTag.mutate(tag.id),
+                      })
+                    }
                   >
                     Delete tag
                   </button>
@@ -944,15 +953,15 @@ export default function DashboardPage() {
                     className="btn btn-danger"
                     type="button"
                     disabled={removeFolder.isPending}
-                    onClick={() => {
-                      if (
-                        window.confirm(
-                          `Delete folder "${folder.name}"? Its pages will become unfiled.`,
-                        )
-                      ) {
-                        removeFolder.mutate(folder.id);
-                      }
-                    }}
+                    onClick={() =>
+                      setPendingConfirm({
+                        title: "Delete folder",
+                        message: `Delete folder "${folder.name}"? Its pages will become unfiled.`,
+                        confirmLabel: "Delete folder",
+                        danger: true,
+                        action: () => removeFolder.mutate(folder.id),
+                      })
+                    }
                   >
                     Delete folder
                   </button>
@@ -1103,20 +1112,21 @@ export default function DashboardPage() {
                 className="btn btn-sm btn-danger"
                 type="button"
                 disabled={bulkAction.isPending}
-                onClick={() => {
-                  if (
-                    window.confirm(
-                      `Delete ${selectedPageIds.length} selected ${
-                        selectedPageIds.length === 1 ? "page" : "pages"
-                      } and all their history?`,
-                    )
-                  ) {
-                    bulkAction.mutate({
-                      page_ids: selectedPageIds,
-                      action: "delete",
-                    });
-                  }
-                }}
+                onClick={() =>
+                  setPendingConfirm({
+                    title: "Delete pages",
+                    message: `Delete ${selectedPageIds.length} selected ${
+                      selectedPageIds.length === 1 ? "page" : "pages"
+                    } and all their history?`,
+                    confirmLabel: "Delete pages",
+                    danger: true,
+                    action: () =>
+                      bulkAction.mutate({
+                        page_ids: selectedPageIds,
+                        action: "delete",
+                      }),
+                  })
+                }
               >
                 Delete selected
               </button>
@@ -1254,27 +1264,21 @@ export default function DashboardPage() {
               </button>
               <button
                 className="btn btn-sm"
-                onClick={() => {
-                  const next = window.prompt(
-                    "Display name (leave empty to use the scraped title)",
-                    page.display_name ?? page.title ?? "",
-                  );
-                  if (next === null) return;
-                  renamePage.mutate({
-                    pageId: page.id,
-                    name: next.trim() || null,
-                  });
-                }}
+                onClick={() => setRenameTarget(page)}
               >
                 Rename
               </button>
               <button
                 className="btn btn-sm btn-danger"
-                onClick={() => {
-                  if (window.confirm("Delete this page and all its history?")) {
-                    deletePage.mutate(page.id);
-                  }
-                }}
+                onClick={() =>
+                  setPendingConfirm({
+                    title: "Delete page",
+                    message: "Delete this page and all its history?",
+                    confirmLabel: "Delete page",
+                    danger: true,
+                    action: () => deletePage.mutate(page.id),
+                  })
+                }
               >
                 Delete
               </button>
@@ -1282,6 +1286,36 @@ export default function DashboardPage() {
           </article>
         ))}
       </section>
+      <ConfirmDialog
+        open={pendingConfirm !== null}
+        title={pendingConfirm?.title ?? ""}
+        message={pendingConfirm?.message ?? ""}
+        confirmLabel={pendingConfirm?.confirmLabel ?? "Confirm"}
+        danger={pendingConfirm?.danger}
+        onConfirm={() => {
+          const pending = pendingConfirm;
+          setPendingConfirm(null);
+          pending?.action();
+        }}
+        onCancel={() => setPendingConfirm(null)}
+      />
+      <PromptDialog
+        open={renameTarget !== null}
+        title="Rename page"
+        label="Display name (leave empty to use the scraped title)"
+        initialValue={renameTarget?.display_name ?? renameTarget?.title ?? ""}
+        placeholder="Pricing page"
+        confirmLabel="Save name"
+        onSubmit={(value) => {
+          if (!renameTarget) return;
+          renamePage.mutate({
+            pageId: renameTarget.id,
+            name: value.trim() || null,
+          });
+          setRenameTarget(null);
+        }}
+        onCancel={() => setRenameTarget(null)}
+      />
     </div>
   );
 }

@@ -80,9 +80,12 @@ test("create tags, assign them to pages, filter, search and rename tags", async 
 
   await page.getByRole("link", { name: "Dashboard" }).click();
   await page.getByRole("button", { name: "Manage tags" }).click();
-  page.once("dialog", (dialog) => dialog.accept());
   const updatesItem = page.locator(".tag-manage-item", { hasText: "Updates" });
   await updatesItem.getByRole("button", { name: "Delete tag" }).click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Delete tag" })
+    .click();
   await expect(
     page.locator(".tag-filter-row").getByRole("button", { name: /Updates/ }),
   ).toHaveCount(0);

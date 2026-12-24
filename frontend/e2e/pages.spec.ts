@@ -34,7 +34,10 @@ test("create, edit comparison settings, pause, resume and delete a page", async 
   await expect(page.getByRole("button", { name: "Pause" })).toBeVisible();
 
   await page.getByRole("link", { name: "Dashboard" }).click();
-  page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "Delete" }).click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Delete page" })
+    .click();
   await expect(page.getByText("No pages yet")).toBeVisible();
 });

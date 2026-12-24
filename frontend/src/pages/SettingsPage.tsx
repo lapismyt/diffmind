@@ -3,6 +3,7 @@ import QRCode from "qrcode";
 import { FormEvent, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, errorMessage, setToken } from "../api";
+import { ConfirmDialog } from "../components/Dialog";
 import type { NotificationMode, NotificationSettings, Session, User } from "../types";
 import { formatDate } from "./DashboardPage";
 
@@ -84,6 +85,7 @@ export default function SettingsPage() {
   const [disablePassword, setDisablePassword] = useState("");
   const [disableCode, setDisableCode] = useState("");
   const [copiedCodes, setCopiedCodes] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   const me = useQuery<User>({
     queryKey: ["me"],
@@ -369,14 +371,7 @@ export default function SettingsPage() {
   function handleDelete(event: FormEvent) {
     event.preventDefault();
     setDeleteError(null);
-    if (
-      !window.confirm(
-        "Delete your account and all tracked pages, snapshots and change history? This cannot be undone.",
-      )
-    ) {
-      return;
-    }
-    deleteAccount.mutate();
+    setConfirmDeleteOpen(true);
   }
 
   return (
@@ -853,6 +848,19 @@ export default function SettingsPage() {
           </div>
         </form>
       </section>
+      <ConfirmDialog
+        open={confirmDeleteOpen}
+        title="Delete account"
+        message="Delete your account and all tracked pages, snapshots and change history? This cannot be undone."
+        confirmLabel="Delete account"
+        danger
+        pending={deleteAccount.isPending}
+        onConfirm={() => {
+          setConfirmDeleteOpen(false);
+          deleteAccount.mutate();
+        }}
+        onCancel={() => setConfirmDeleteOpen(false)}
+      />
     </div>
   );
 }

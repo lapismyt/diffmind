@@ -69,14 +69,19 @@ test("organize pages with folders, display names and bulk actions", async ({
     secondCard.locator(".folder-chip", { hasText: "Research" }),
   ).toBeVisible();
 
-  page.once("dialog", (dialog) => dialog.accept("Renamed research"));
   await firstCard.getByRole("button", { name: "Rename" }).click();
+  const renameDialog = page.getByRole("dialog");
+  await renameDialog.getByLabel("Display name").fill("Renamed research");
+  await renameDialog.getByRole("button", { name: "Save name" }).click();
   await expect(firstCard.locator(".page-title")).toHaveText("Renamed research");
 
   const folderItem = page.locator(".tag-manage-item", { hasText: "Research" });
   await expect(folderItem).toContainText("2 pages");
-  page.once("dialog", (dialog) => dialog.accept());
   await folderItem.getByRole("button", { name: "Delete folder" }).click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Delete folder" })
+    .click();
   await expect(page.locator(".tag-manage-item .folder-chip")).toHaveCount(0);
 
   await firstCard.locator(".page-title").click();
