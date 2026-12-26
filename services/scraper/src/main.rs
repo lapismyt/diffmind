@@ -18,11 +18,13 @@ use chromiumoxide::cdp::browser_protocol::fetch::{
     ContinueRequestParams, EventRequestPaused, FailRequestParams,
 };
 use chromiumoxide::cdp::browser_protocol::network::ErrorReason;
+use chromiumoxide::listeners::EventStream;
 use futures::StreamExt;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::net::{TcpListener, lookup_host};
+use tokio::task::JoinHandle;
 use tokio::time::{self, sleep};
 use tracing::{info, warn};
 use url::Url;
@@ -228,11 +230,9 @@ async fn wait_for_selector(
     }
 }
 
-async fn render_page(
-    state: &AppState,
-    url: &str,
-    selector: Option<&str>,
-) -> Result<(String, String), ApiError> {
+type BlockedRequest = Arc<Mutex<Option<(&'static str, String)>>>;
+
+fn build_browser_config(state: &AppState) -> Result<BrowserConfig, ApiError> {
     let mut builder = BrowserConfig::builder()
         .no_sandbox()
         .window_size(1280, 900)
@@ -245,10 +245,122 @@ async fn render_page(
     if let Some(executable) = &state.chrome_executable {
         builder = builder.chrome_executable(executable);
     }
-    let config = builder
+    builder
         .build()
-        .map_err(|err| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "browser_config", err))?;
+        .map_err(|err| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "browser_config", err))
+}
 
+fn spawn_request_interceptor(
+    page: Arc<chromiumoxide::Page>,
+    mut request_paused: EventStream<EventRequestPaused>,
+    blocked: BlockedRequest,
+    allow_private_networks: bool,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        while let Some(event) = request_paused.next().await {
+            let verdict = match Url::parse(&event.request.url) {
+                Ok(parsed) if parsed.scheme() == "http" || parsed.scheme() == "https" => {
+                    ensure_allowed_url(&parsed, allow_private_networks, "blocked_request").await
+                }
+                // Non-network schemes such as about:, data: and blob: are local to
+                // the browser and cannot reach internal services.
+                Ok(_) => Ok(()),
+                Err(_) => Err(ApiError::new(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "invalid_url",
+                    "Blocked a request with an invalid URL",
+                )),
+            };
+
+            match verdict {
+                Ok(()) => {
+                    if let Err(err) = page
+                        .execute(ContinueRequestParams::new(event.request_id.clone()))
+                        .await
+                    {
+                        tracing::debug!(%err, "failed to continue intercepted request");
+                    }
+                }
+                Err(err) => {
+                    if let Ok(mut slot) = blocked.lock()
+                        && slot.is_none()
+                    {
+                        *slot = Some((err.code, err.message));
+                    }
+                    if let Err(fail_err) = page
+                        .execute(FailRequestParams::new(
+                            event.request_id.clone(),
+                            ErrorReason::BlockedByClient,
+                        ))
+                        .await
+                    {
+                        tracing::debug!(%fail_err, "failed to block intercepted request");
+                    }
+                }
+            }
+        }
+    })
+}
+
+async fn navigate_and_capture(
+    page: &chromiumoxide::Page,
+    state: &AppState,
+    url: &str,
+    selector: Option<&str>,
+    blocked: &BlockedRequest,
+) -> Result<(String, String), ApiError> {
+    if let Err(err) = page.goto(url.to_string()).await {
+        let blocked_error = blocked.lock().ok().and_then(|slot| {
+            slot.as_ref().map(|(code, message)| {
+                ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, code, message.clone())
+            })
+        });
+        return Err(blocked_error.unwrap_or_else(|| {
+            ApiError::new(
+                StatusCode::BAD_GATEWAY,
+                "navigation_failed",
+                format!("Failed to load page: {err}"),
+            )
+        }));
+    }
+
+    if let Some(selector) = selector {
+        wait_for_selector(page, selector, state.selector_timeout).await?;
+    }
+
+    // Give client-side scripts a brief moment to finish rendering.
+    sleep(state.settle_delay).await;
+
+    let html = page.content().await.map_err(|err| {
+        ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            "content_failed",
+            format!("Could not read rendered HTML: {err}"),
+        )
+    })?;
+    let final_url = page
+        .url()
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| url.to_string());
+    if let Ok(parsed_final) = Url::parse(&final_url) {
+        ensure_allowed_url(
+            &parsed_final,
+            state.allow_private_networks,
+            "blocked_redirect",
+        )
+        .await?;
+    }
+    Ok((html, final_url))
+}
+
+async fn render_page(
+    state: &AppState,
+    url: &str,
+    selector: Option<&str>,
+) -> Result<(String, String), ApiError> {
+    let config = build_browser_config(state)?;
     let (mut browser, mut handler) =
         chromiumoxide::Browser::launch(config)
             .await
@@ -277,112 +389,25 @@ async fn render_page(
             )
         })?);
 
-        let mut request_paused =
-            page.event_listener::<EventRequestPaused>()
-                .await
-                .map_err(|err| {
-                    ApiError::new(
-                        StatusCode::BAD_GATEWAY,
-                        "request_interception_failed",
-                        format!("Could not enable request interception: {err}"),
-                    )
-                })?;
-        let blocked: Arc<Mutex<Option<(&'static str, String)>>> = Arc::new(Mutex::new(None));
-        let intercept_page = Arc::clone(&page);
-        let intercept_blocked = Arc::clone(&blocked);
-        let allow_private_networks = state.allow_private_networks;
-        let intercept_task = tokio::spawn(async move {
-            while let Some(event) = request_paused.next().await {
-                let verdict = match Url::parse(&event.request.url) {
-                    Ok(parsed) if parsed.scheme() == "http" || parsed.scheme() == "https" => {
-                        ensure_allowed_url(&parsed, allow_private_networks, "blocked_request").await
-                    }
-                    // Non-network schemes such as about:, data: and blob: are local to
-                    // the browser and cannot reach internal services.
-                    Ok(_) => Ok(()),
-                    Err(_) => Err(ApiError::new(
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        "invalid_url",
-                        "Blocked a request with an invalid URL",
-                    )),
-                };
-
-                match verdict {
-                    Ok(()) => {
-                        if let Err(err) = intercept_page
-                            .execute(ContinueRequestParams::new(event.request_id.clone()))
-                            .await
-                        {
-                            tracing::debug!(%err, "failed to continue intercepted request");
-                        }
-                    }
-                    Err(err) => {
-                        if let Ok(mut slot) = intercept_blocked.lock()
-                            && slot.is_none()
-                        {
-                            *slot = Some((err.code, err.message));
-                        }
-                        if let Err(fail_err) = intercept_page
-                            .execute(FailRequestParams::new(
-                                event.request_id.clone(),
-                                ErrorReason::BlockedByClient,
-                            ))
-                            .await
-                        {
-                            tracing::debug!(%fail_err, "failed to block intercepted request");
-                        }
-                    }
-                }
-            }
-        });
-
-        let outcome = async {
-            if let Err(err) = page.goto(url.to_string()).await {
-                let blocked_error = blocked.lock().ok().and_then(|slot| {
-                    slot.as_ref().map(|(code, message)| {
-                        ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, code, message.clone())
-                    })
-                });
-                return Err(blocked_error.unwrap_or_else(|| {
-                    ApiError::new(
-                        StatusCode::BAD_GATEWAY,
-                        "navigation_failed",
-                        format!("Failed to load page: {err}"),
-                    )
-                }));
-            }
-
-            if let Some(selector) = selector {
-                wait_for_selector(&page, selector, state.selector_timeout).await?;
-            }
-
-            // Give client-side scripts a brief moment to finish rendering.
-            sleep(state.settle_delay).await;
-
-            let html = page.content().await.map_err(|err| {
+        let request_paused = page
+            .event_listener::<EventRequestPaused>()
+            .await
+            .map_err(|err| {
                 ApiError::new(
                     StatusCode::BAD_GATEWAY,
-                    "content_failed",
-                    format!("Could not read rendered HTML: {err}"),
+                    "request_interception_failed",
+                    format!("Could not enable request interception: {err}"),
                 )
             })?;
-            let final_url = page
-                .url()
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| url.to_string());
-            if let Ok(parsed_final) = Url::parse(&final_url) {
-                ensure_allowed_url(
-                    &parsed_final,
-                    state.allow_private_networks,
-                    "blocked_redirect",
-                )
-                .await?;
-            }
-            Ok::<(String, String), ApiError>((html, final_url))
-        }
-        .await;
+        let blocked: BlockedRequest = Arc::new(Mutex::new(None));
+        let intercept_task = spawn_request_interceptor(
+            Arc::clone(&page),
+            request_paused,
+            Arc::clone(&blocked),
+            state.allow_private_networks,
+        );
+
+        let outcome = navigate_and_capture(&page, state, url, selector, &blocked).await;
 
         intercept_task.abort();
         let _ = page.as_ref().clone().close().await;

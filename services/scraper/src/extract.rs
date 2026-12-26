@@ -148,7 +148,7 @@ mod tests {
 
     #[test]
     fn extracts_visible_text_and_skips_scripts() {
-        let html = r#"
+        let html = r"
             <html><head><title>  Example   Page </title>
             <style>.x { color: red; }</style></head>
             <body>
@@ -156,7 +156,7 @@ mod tests {
               <script>alert('x')</script>
               <p>World   from <b>Rust</b></p>
             </body></html>
-        "#;
+        ";
         let result = extract(html, None).unwrap();
         assert_eq!(result.title, "Example Page");
         assert_eq!(result.text, "Hello\nWorld from Rust");
