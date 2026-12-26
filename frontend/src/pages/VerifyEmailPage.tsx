@@ -47,9 +47,22 @@ export default function VerifyEmailPage() {
           </div>
         </div>
         <h2 className="auth-title">Email verification</h2>
-        {state === "loading" ? <p className="muted">{message}</p> : null}
-        {state === "success" ? <div className="alert success">{message}</div> : null}
-        {state === "error" ? <div className="alert error">{message}</div> : null}
+        {state === "loading" ? (
+          <div className="loading-card" role="status" aria-live="polite">
+            <span className="spinner" aria-hidden="true" />
+            <span className="muted">{message}</span>
+          </div>
+        ) : null}
+        {state === "success" ? (
+          <div className="alert success" role="status">
+            {message}
+          </div>
+        ) : null}
+        {state === "error" ? (
+          <div className="alert error" role="alert">
+            {message}
+          </div>
+        ) : null}
         {state !== "loading" ? (
           <Link className="btn btn-primary" to="/">
             Go to sign in

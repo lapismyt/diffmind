@@ -7,8 +7,17 @@ import {
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api, errorMessage } from "../api";
+import {
+  ArrowLeftIcon,
+  CheckIcon,
+  CopyIcon,
+  ExternalLinkIcon,
+  InboxIcon,
+  SparklesIcon,
+} from "../components/Icons";
 import TagChip from "../components/TagChip";
 import TagPicker from "../components/TagPicker";
+import { useToast } from "../components/Toast";
 import { pageLabel } from "../pageLabel";
 import type {
   AskResponse,
@@ -20,30 +29,71 @@ import type {
   Tag,
 } from "../types";
 import { useFeatures } from "../useFeatures";
-import { formatDate, formatInterval } from "./DashboardPage";
+import { formatDate, formatInterval, formatRelative } from "./DashboardPage";
+
+const ASK_SUGGESTIONS = [
+  "What changed in the last few updates?",
+  "Summarize the most important changes.",
+  "What is the most recent change?",
+];
 
 function DiffView({ diff }: { diff: string }) {
+  const [copied, setCopied] = useState(false);
+
   if (!diff) {
     return <div className="muted">Empty diff</div>;
   }
   const lines = diff.split("\n");
+  let added = 0;
+  let removed = 0;
+  for (const line of lines) {
+    if (line.startsWith("+") && !line.startsWith("+++")) added++;
+    else if (line.startsWith("-") && !line.startsWith("---")) removed++;
+  }
+
+  async function copyDiff() {
+    try {
+      await navigator.clipboard.writeText(diff);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Clipboard access can be denied; the text remains selectable.
+    }
+  }
+
   return (
-    <pre className="diff">
-      {lines.map((line, index) => {
-        let cls = "diff-line";
-        if (line.startsWith("+") && !line.startsWith("+++")) cls += " diff-add";
-        else if (line.startsWith("-") && !line.startsWith("---")) cls += " diff-del";
-        else if (line.startsWith("@@")) cls += " diff-hunk";
-        else if (line.startsWith("---") || line.startsWith("+++") || line.startsWith("diff "))
-          cls += " diff-meta";
-        return (
-          <span key={index} className={cls}>
-            {line || " "}
-            {"\n"}
-          </span>
-        );
-      })}
-    </pre>
+    <div className="diff-view">
+      <div className="diff-toolbar">
+        <div className="diff-stats" aria-label="Diff statistics">
+          <span className="diff-stat diff-stat-add">+{added} added</span>
+          <span className="diff-stat diff-stat-del">−{removed} removed</span>
+        </div>
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          onClick={copyDiff}
+        >
+          {copied ? <CheckIcon /> : <CopyIcon />}
+          {copied ? "Copied" : "Copy diff"}
+        </button>
+      </div>
+      <pre className="diff">
+        {lines.map((line, index) => {
+          let cls = "diff-line";
+          if (line.startsWith("+") && !line.startsWith("+++")) cls += " diff-add";
+          else if (line.startsWith("-") && !line.startsWith("---")) cls += " diff-del";
+          else if (line.startsWith("@@")) cls += " diff-hunk";
+          else if (line.startsWith("---") || line.startsWith("+++") || line.startsWith("diff "))
+            cls += " diff-meta";
+          return (
+            <span key={index} className={cls}>
+              {line || " "}
+              {"\n"}
+            </span>
+          );
+        })}
+      </pre>
+    </div>
   );
 }
 
@@ -52,6 +102,7 @@ export default function PageDetailPage() {
   const id = Number(pageId);
   const queryClient = useQueryClient();
   const features = useFeatures();
+  const { notify } = useToast();
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState<string | null>(null);
@@ -61,7 +112,6 @@ export default function PageDetailPage() {
   const [selectedTagIds, setSelectedTagIds] = useState<number[]>([]);
   const [displayNameInput, setDisplayNameInput] = useState("");
   const [folderIdInput, setFolderIdInput] = useState("");
-  const [notice, setNotice] = useState<string | null>(null);
 
 
   const page = useQuery<Page>({
@@ -143,13 +193,13 @@ export default function PageDetailPage() {
   const checkNow = useMutation({
     mutationFn: () => api(`/pages/${id}/check`, { method: "POST" }),
     onSuccess: () => {
-      setNotice("Check queued. History refreshes automatically.");
+      notify("Check queued. History refreshes automatically.");
       setTimeout(() => {
         queryClient.invalidateQueries({ queryKey: ["page", id] });
         queryClient.invalidateQueries({ queryKey: ["changes", id] });
       }, 1500);
     },
-    onError: (err) => setNotice(errorMessage(err)),
+    onError: (err) => notify(errorMessage(err), "error"),
   });
 
   const toggleActive = useMutation({
@@ -162,7 +212,7 @@ export default function PageDetailPage() {
       queryClient.setQueryData(["page", id], data);
       queryClient.invalidateQueries({ queryKey: ["pages"] });
     },
-    onError: (err) => setNotice(errorMessage(err)),
+    onError: (err) => notify(errorMessage(err), "error"),
   });
 
   const toggleNotify = useMutation({
@@ -174,13 +224,14 @@ export default function PageDetailPage() {
     onSuccess: (data) => {
       queryClient.setQueryData(["page", id], data);
       queryClient.invalidateQueries({ queryKey: ["pages"] });
-      setNotice(
+      notify(
         data.notify_enabled
           ? "Page notifications enabled. Only new changes will notify."
           : "Page notifications muted. Pending changes were suppressed.",
+        "success",
       );
     },
-    onError: (err) => setNotice(errorMessage(err)),
+    onError: (err) => notify(errorMessage(err), "error"),
   });
 
   const saveInterval = useMutation({
@@ -191,9 +242,9 @@ export default function PageDetailPage() {
       }),
     onSuccess: (data) => {
       queryClient.setQueryData(["page", id], data);
-      setNotice("Schedule updated.");
+      notify("Schedule updated.", "success");
     },
-    onError: (err) => setNotice(errorMessage(err)),
+    onError: (err) => notify(errorMessage(err), "error"),
   });
 
   const saveComparison = useMutation({
@@ -210,10 +261,10 @@ export default function PageDetailPage() {
       }),
     onSuccess: (data) => {
       queryClient.setQueryData(["page", id], data);
-      setNotice("Selector and ignore patterns updated.");
+      notify("Selector and ignore patterns updated.", "success");
       queryClient.invalidateQueries({ queryKey: ["pages"] });
     },
-    onError: (err) => setNotice(errorMessage(err)),
+    onError: (err) => notify(errorMessage(err), "error"),
   });
 
   const saveTags = useMutation({
@@ -224,11 +275,11 @@ export default function PageDetailPage() {
       }),
     onSuccess: (data) => {
       queryClient.setQueryData(["page", id], data);
-      setNotice("Tags updated.");
+      notify("Tags updated.", "success");
       queryClient.invalidateQueries({ queryKey: ["pages"] });
       queryClient.invalidateQueries({ queryKey: ["tags"] });
     },
-    onError: (err) => setNotice(errorMessage(err)),
+    onError: (err) => notify(errorMessage(err), "error"),
   });
 
   const saveDetails = useMutation({
@@ -242,11 +293,11 @@ export default function PageDetailPage() {
       }),
     onSuccess: (data) => {
       queryClient.setQueryData(["page", id], data);
-      setNotice("Page details updated.");
+      notify("Page details updated.", "success");
       queryClient.invalidateQueries({ queryKey: ["pages"] });
       queryClient.invalidateQueries({ queryKey: ["folders"] });
     },
-    onError: (err) => setNotice(errorMessage(err)),
+    onError: (err) => notify(errorMessage(err), "error"),
   });
 
   const summarize = useMutation({
@@ -256,7 +307,7 @@ export default function PageDetailPage() {
       queryClient.setQueryData(["change", data.id], data);
       queryClient.invalidateQueries({ queryKey: ["changes", id] });
     },
-    onError: (err) => setNotice(errorMessage(err)),
+    onError: (err) => notify(errorMessage(err), "error"),
   });
 
   const ask = useMutation({
@@ -266,7 +317,7 @@ export default function PageDetailPage() {
         body: JSON.stringify({ question: q }),
       }),
     onSuccess: (data) => setAnswer(data.answer),
-    onError: (err) => setAnswer(`Error: ${errorMessage(err)}`),
+    onError: (err) => notify(errorMessage(err), "error"),
   });
 
   function handleAsk(event: FormEvent) {
@@ -278,18 +329,27 @@ export default function PageDetailPage() {
 
   if (page.isLoading) {
     return (
-      <div className="card loading-card">
-        <span className="spinner" aria-hidden="true" />
-        <span className="muted">Loading...</span>
+      <div className="stack" role="status" aria-label="Loading page">
+        <div className="card skeleton-card" aria-hidden="true">
+          <span className="skeleton skeleton-title" />
+          <span className="skeleton skeleton-line" />
+          <span className="skeleton skeleton-meta" />
+        </div>
+        <div className="card skeleton-card" aria-hidden="true">
+          <span className="skeleton skeleton-line" />
+          <span className="skeleton skeleton-meta" />
+        </div>
       </div>
     );
   }
   if (page.error || !page.data) {
     return (
       <div className="stack">
-        <div className="alert error">{page.error ? errorMessage(page.error) : "Page not found"}</div>
+        <div className="alert error" role="alert">
+          {page.error ? errorMessage(page.error) : "Page not found"}
+        </div>
         <Link to="/" className="btn">
-          Back to dashboard
+          <ArrowLeftIcon /> Back to dashboard
         </Link>
       </div>
     );
@@ -297,11 +357,26 @@ export default function PageDetailPage() {
 
   const p = page.data;
 
+  const detailsDirty =
+    displayNameInput.trim() !== (p.display_name ?? "") ||
+    folderIdInput !== (p.folder ? String(p.folder.id) : "");
+  const normalizedIgnore = ignoreInput
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join("\n");
+  const comparisonDirty =
+    selectorInput.trim() !== (p.selector ?? "") ||
+    normalizedIgnore !== (p.ignore_patterns ?? []).join("\n");
+  const savedTagIds = [...(p.tags ?? []).map((tag) => tag.id)].sort().join(",");
+  const editedTagIds = [...selectedTagIds].sort().join(",");
+  const tagsDirty = savedTagIds !== editedTagIds;
+
   return (
     <div className="stack page-detail">
       <div>
         <Link to="/" className="back-link">
-          &larr; All trackers
+          <ArrowLeftIcon /> All trackers
         </Link>
       </div>
 
@@ -314,9 +389,10 @@ export default function PageDetailPage() {
               href={p.url}
               target="_blank"
               rel="noreferrer"
-              className="muted small break-all page-url"
+              className="muted small break-all page-url page-url-link"
             >
               {p.url}
+              <ExternalLinkIcon />
             </a>
             {p.selector ? (
               <div className="muted small page-detail-line">Selector: {p.selector}</div>
@@ -343,11 +419,25 @@ export default function PageDetailPage() {
         <div className="meta-grid">
           <div>
             <span className="muted small">Last checked</span>
-            <div>{formatDate(p.last_checked_at)}</div>
+            <div>
+              <time
+                dateTime={p.last_checked_at ?? undefined}
+                title={formatDate(p.last_checked_at)}
+              >
+                {formatRelative(p.last_checked_at)}
+              </time>
+            </div>
           </div>
           <div>
             <span className="muted small">Next check</span>
-            <div>{formatDate(p.next_check_at)}</div>
+            <div>
+              <time
+                dateTime={p.next_check_at ?? undefined}
+                title={formatDate(p.next_check_at)}
+              >
+                {formatRelative(p.next_check_at)}
+              </time>
+            </div>
           </div>
           <div>
             <span className="muted small">Interval</span>
@@ -417,7 +507,6 @@ export default function PageDetailPage() {
             Save schedule
           </button>
         </div>
-        {notice ? <div className="alert info">{notice}</div> : null}
       </section>
 
       <div className="settings-grid">
@@ -461,7 +550,8 @@ export default function PageDetailPage() {
               <button
                 className="btn btn-primary"
                 type="submit"
-                disabled={saveDetails.isPending}
+                disabled={saveDetails.isPending || !detailsDirty}
+                title={!detailsDirty ? "No unsaved changes" : undefined}
               >
                 {saveDetails.isPending ? "Saving..." : "Save page details"}
               </button>
@@ -503,7 +593,8 @@ export default function PageDetailPage() {
               <button
                 className="btn btn-primary"
                 type="submit"
-                disabled={saveComparison.isPending}
+                disabled={saveComparison.isPending || !comparisonDirty}
+                title={!comparisonDirty ? "No unsaved changes" : undefined}
               >
                 {saveComparison.isPending ? "Saving..." : "Save comparison settings"}
               </button>
@@ -527,7 +618,8 @@ export default function PageDetailPage() {
               className="btn btn-primary"
               type="button"
               onClick={() => saveTags.mutate()}
-              disabled={saveTags.isPending || tags.isLoading}
+              disabled={saveTags.isPending || tags.isLoading || !tagsDirty}
+              title={!tagsDirty ? "No unsaved changes" : undefined}
             >
               {saveTags.isPending ? "Saving..." : "Save tags"}
             </button>
@@ -537,11 +629,21 @@ export default function PageDetailPage() {
 
       <div className="detail-grid">
         <section className="card history-card">
-          <h2>Change history</h2>
+          <div className="row-between">
+            <h2>Change history</h2>
+            <span className="live-pill" title="Refreshes automatically every 5 seconds">
+              <span className="live-dot" aria-hidden="true" />
+              Live
+            </span>
+          </div>
           {changes.isLoading ? (
-            <div className="loading-card">
-              <span className="spinner" aria-hidden="true" />
-              <span className="muted">Loading...</span>
+            <div className="skeleton-stack" role="status" aria-label="Loading changes">
+              {[0, 1, 2, 3].map((index) => (
+                <div key={index} className="skeleton-row" aria-hidden="true">
+                  <span className="skeleton skeleton-line" />
+                  <span className="skeleton skeleton-meta" />
+                </div>
+              ))}
             </div>
           ) : null}
           {changes.isError && changeItems.length === 0 ? (
@@ -552,22 +654,33 @@ export default function PageDetailPage() {
               No changes recorded yet. The first successful check becomes the baseline snapshot.
             </p>
           ) : null}
-          <div className="history-list">
-            {changeItems.map((item) => (
-              <button
-                key={item.id}
-                className={item.id === selectedId ? "history-item active" : "history-item"}
-                onClick={() => setSelectedId(item.id)}
-              >
-                <div className="row-between">
-                  <strong>#{item.id}</strong>
-                  <span className="muted small">{formatDate(item.created_at)}</span>
-                </div>
-                <div className="small muted clamp-2">
-                  {item.summary || `Diff (${item.diff_length} chars)`}
-                </div>
-              </button>
-            ))}
+          <div className="history-list" aria-label="Change history">
+            {changeItems.map((item) => {
+              const active = item.id === selectedId;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={active ? "history-item active" : "history-item"}
+                  aria-pressed={active}
+                  onClick={() => setSelectedId(item.id)}
+                >
+                  <div className="row-between">
+                    <strong>#{item.id}</strong>
+                    <time
+                      className="muted small"
+                      dateTime={item.created_at}
+                      title={formatDate(item.created_at)}
+                    >
+                      {formatRelative(item.created_at)}
+                    </time>
+                  </div>
+                  <div className="small muted clamp-2">
+                    {item.summary || `Diff (${item.diff_length} chars)`}
+                  </div>
+                </button>
+              );
+            })}
           </div>
           {changes.isFetchNextPageError ? (
             <div className="alert error">
@@ -613,9 +726,10 @@ export default function PageDetailPage() {
             ) : null}
           </div>
           {change.isLoading ? (
-            <div className="loading-card">
-              <span className="spinner" aria-hidden="true" />
-              <span className="muted">Loading...</span>
+            <div className="skeleton-stack" role="status" aria-label="Loading change">
+              <span className="skeleton skeleton-line" aria-hidden="true" />
+              <span className="skeleton skeleton-meta" aria-hidden="true" />
+              <span className="skeleton skeleton-block" aria-hidden="true" />
             </div>
           ) : null}
           {change.error ? <div className="alert error">{errorMessage(change.error)}</div> : null}
@@ -635,7 +749,7 @@ export default function PageDetailPage() {
           ) : selectedId === null ? (
             <div className="empty-state compact">
               <span className="empty-icon" aria-hidden="true">
-                ◫
+                <InboxIcon />
               </span>
               <p>Select a change from the history.</p>
             </div>
@@ -651,6 +765,19 @@ export default function PageDetailPage() {
               ? "The assistant finds the most relevant moments in this page's history."
               : "The assistant answers using the recorded change history of this page."}
           </p>
+          <div className="prompt-suggestions" aria-label="Suggested questions">
+            {ASK_SUGGESTIONS.map((suggestion) => (
+              <button
+                key={suggestion}
+                type="button"
+                className="suggestion-chip"
+                onClick={() => setQuestion(suggestion)}
+              >
+                <SparklesIcon />
+                {suggestion}
+              </button>
+            ))}
+          </div>
           <form className="form" onSubmit={handleAsk}>
             <textarea
               value={question}

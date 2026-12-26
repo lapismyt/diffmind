@@ -4,6 +4,9 @@ import { FormEvent, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, errorMessage, setToken } from "../api";
 import { ConfirmDialog } from "../components/Dialog";
+import { CheckIcon, CopyIcon } from "../components/Icons";
+import PasswordInput from "../components/PasswordInput";
+import { useToast } from "../components/Toast";
 import type { NotificationMode, NotificationSettings, Session, User } from "../types";
 import { formatDate } from "./DashboardPage";
 
@@ -54,6 +57,7 @@ function hourLabel(hour: number): string {
 
 export default function SettingsPage() {
   const queryClient = useQueryClient();
+  const { notify } = useToast();
   const timezones = listTimezones();
   const [timezone, setTimezone] = useState(browserTimezone());
   const [timezoneInitialized, setTimezoneInitialized] = useState(false);
@@ -71,7 +75,6 @@ export default function SettingsPage() {
   const [deletePassword, setDeletePassword] = useState("");
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
   const [twoFactorError, setTwoFactorError] = useState<string | null>(null);
   const [totpSetup, setTotpSetup] = useState<{
     secret: string;
@@ -143,9 +146,9 @@ export default function SettingsPage() {
     onSuccess: (data) => {
       queryClient.setQueryData(["me"], data);
       queryClient.invalidateQueries({ queryKey: ["notification-settings"] });
-      setNotice("Time zone saved.");
+      notify("Time zone saved.", "success");
     },
-    onError: (err) => setNotice(errorMessage(err)),
+    onError: (err) => notify(errorMessage(err), "error"),
   });
 
   const saveNotifications = useMutation({
@@ -162,9 +165,9 @@ export default function SettingsPage() {
       }),
     onSuccess: (data) => {
       queryClient.setQueryData(["notification-settings"], data);
-      setNotice("Notification settings saved.");
+      notify("Notification settings saved.", "success");
     },
-    onError: (err) => setNotice(errorMessage(err)),
+    onError: (err) => notify(errorMessage(err), "error"),
   });
 
   const changePassword = useMutation({
@@ -190,16 +193,16 @@ export default function SettingsPage() {
       }
       queryClient.invalidateQueries({ queryKey: ["sessions"] });
     },
-    onError: (err) => setNotice(errorMessage(err)),
+    onError: (err) => notify(errorMessage(err), "error"),
   });
 
   const revokeOthers = useMutation({
     mutationFn: () => api<void>("/auth/sessions", { method: "DELETE" }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["sessions"] });
-      setNotice("Other sessions have been signed out.");
+      notify("Other sessions have been signed out.", "success");
     },
-    onError: (err) => setNotice(errorMessage(err)),
+    onError: (err) => notify(errorMessage(err), "error"),
   });
 
   const deleteAccount = useMutation({
@@ -254,7 +257,7 @@ export default function SettingsPage() {
         old ? { ...old, totp_enabled: true } : old,
       );
       queryClient.invalidateQueries({ queryKey: ["me"] });
-      setNotice("Two-factor authentication enabled.");
+      notify("Two-factor authentication enabled.", "success");
     },
     onError: (err) => setTwoFactorError(errorMessage(err)),
   });
@@ -274,7 +277,7 @@ export default function SettingsPage() {
       setRegenerateCode("");
       setTwoFactorError(null);
       setCopiedCodes(false);
-      setNotice("Recovery codes regenerated. Old codes no longer work.");
+      notify("Recovery codes regenerated. Old codes no longer work.", "success");
     },
     onError: (err) => setTwoFactorError(errorMessage(err)),
   });
@@ -298,7 +301,7 @@ export default function SettingsPage() {
       );
       queryClient.invalidateQueries({ queryKey: ["me"] });
       queryClient.invalidateQueries({ queryKey: ["sessions"] });
-      setNotice("Two-factor authentication disabled.");
+      notify("Two-factor authentication disabled.", "success");
     },
     onError: (err) => setTwoFactorError(errorMessage(err)),
   });
@@ -387,49 +390,75 @@ export default function SettingsPage() {
           </p>
         </div>
       </div>
-      {notice ? <div className="alert info">{notice}</div> : null}
-
+      <div className="settings-layout">
+        <nav className="settings-nav" aria-label="Settings sections">
+          <a href="#time-zone">Time zone</a>
+          <a href="#notifications">Notifications</a>
+          <a href="#password">Password</a>
+          <a href="#two-factor">Two-factor</a>
+          <a href="#sessions">Sessions</a>
+          <a href="#danger-zone" className="settings-nav-danger">
+            Danger zone
+          </a>
+        </nav>
+        <div className="settings-content stack">
       <div className="settings-top-grid">
-      <section className="card">
+      <section className="card" id="time-zone">
         <h2>Time zone</h2>
         <p className="muted small">
           Used to format dates in Telegram notifications and emails.
         </p>
-        <form
-          className="form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            saveTimezone.mutate();
-          }}
-        >
-          <label>
-            Time zone
-            <select value={timezone} onChange={(e) => setTimezone(e.target.value)}>
-              {currentTimezoneOption(timezones, timezone, me.data?.timezone)}
-            </select>
-          </label>
-          <div className="row-actions">
-            <button
-              className="btn btn-primary"
-              type="submit"
-              disabled={saveTimezone.isPending || timezone === me.data?.timezone}
-            >
-              {saveTimezone.isPending ? "Saving..." : "Save time zone"}
-            </button>
-          </div>
-        </form>
+        {timezoneInitialized ? (
+          <form
+            className="form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              saveTimezone.mutate();
+            }}
+          >
+            <label>
+              Time zone
+              <select value={timezone} onChange={(e) => setTimezone(e.target.value)}>
+                {currentTimezoneOption(timezones, timezone, me.data?.timezone)}
+              </select>
+            </label>
+            <div className="row-actions">
+              <button
+                className="btn btn-primary"
+                type="submit"
+                disabled={saveTimezone.isPending || timezone === me.data?.timezone}
+              >
+                {saveTimezone.isPending ? "Saving..." : "Save time zone"}
+              </button>
+            </div>
+          </form>
+        ) : (
+          <p className="muted">Loading...</p>
+        )}
       </section>
 
-      <section className="card">
+      <section className="card" id="notifications">
         <h2>Notifications</h2>
         <p className="muted small">
           Choose when Telegram alerts are delivered. Times use your saved time zone
           ({notifications.data?.timezone || me.data?.timezone || "UTC"}).
         </p>
-        {notifications.isLoading ? <p className="muted">Loading...</p> : null}
-        {notifications.error ? (
-          <div className="alert error">{errorMessage(notifications.error)}</div>
+        {!notificationsInitialized && !notifications.error ? (
+          <p className="muted">Loading...</p>
         ) : null}
+        {notifications.error ? (
+          <div className="alert error" role="alert">
+            {errorMessage(notifications.error)}{" "}
+            <button
+              className="btn btn-ghost btn-sm"
+              type="button"
+              onClick={() => notifications.refetch()}
+            >
+              Retry
+            </button>
+          </div>
+        ) : null}
+        {notificationsInitialized ? (
         <form
           className="form"
           onSubmit={(event) => {
@@ -528,49 +557,45 @@ export default function SettingsPage() {
             </button>
           </div>
         </form>
+        ) : null}
       </section>
       </div>
 
-      <section className="card">
+      <section className="card" id="password">
         <h2>Change password</h2>
         <p className="muted small">
           Changing your password signs out every session, including this one.
         </p>
         <form className="form" onSubmit={handlePasswordChange}>
-          <label>
-            Current password
-            <input
-              type="password"
-              value={currentPassword}
-              onChange={(e) => setCurrentPassword(e.target.value)}
-              required
-              autoComplete="current-password"
-            />
-          </label>
-          <label>
-            New password
-            <input
-              type="password"
-              value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-              required
-              minLength={8}
-              autoComplete="new-password"
-              placeholder="At least 8 characters"
-            />
-          </label>
-          <label>
-            Confirm new password
-            <input
-              type="password"
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-              required
-              minLength={8}
-              autoComplete="new-password"
-            />
-          </label>
-          {passwordError ? <div className="alert error">{passwordError}</div> : null}
+          <PasswordInput
+            label="Current password"
+            value={currentPassword}
+            onChange={(e) => setCurrentPassword(e.target.value)}
+            required
+            autoComplete="current-password"
+          />
+          <PasswordInput
+            label="New password"
+            value={newPassword}
+            onChange={(e) => setNewPassword(e.target.value)}
+            required
+            minLength={8}
+            autoComplete="new-password"
+            placeholder="At least 8 characters"
+          />
+          <PasswordInput
+            label="Confirm new password"
+            value={confirmPassword}
+            onChange={(e) => setConfirmPassword(e.target.value)}
+            required
+            minLength={8}
+            autoComplete="new-password"
+          />
+          {passwordError ? (
+            <div className="alert error" role="alert">
+              {passwordError}
+            </div>
+          ) : null}
           <div className="row-actions">
             <button className="btn btn-primary" type="submit" disabled={changePassword.isPending}>
               {changePassword.isPending ? "Changing..." : "Change password"}
@@ -579,14 +604,16 @@ export default function SettingsPage() {
         </form>
       </section>
 
-      <section className="card">
+      <section className="card" id="two-factor">
         <h2>Two-factor authentication</h2>
         <p className="muted small">
           Require a one-time code from an authenticator app in addition to your
           password when signing in.
         </p>
         {twoFactorError ? (
-          <div className="alert error">{twoFactorError}</div>
+          <div className="alert error" role="alert">
+            {twoFactorError}
+          </div>
         ) : null}
 
         {recoveryCodes ? (
@@ -603,6 +630,7 @@ export default function SettingsPage() {
             </div>
             <div className="row-actions">
               <button className="btn" type="button" onClick={copyRecoveryCodes}>
+                {copiedCodes ? <CheckIcon /> : <CopyIcon />}
                 {copiedCodes ? "Copied" : "Copy codes"}
               </button>
               <button className="btn" type="button" onClick={downloadRecoveryCodes}>
@@ -707,16 +735,13 @@ export default function SettingsPage() {
                 immediately.
               </p>
               <div className="row-form">
-                <label>
-                  Current password
-                  <input
-                    type="password"
-                    value={regeneratePassword}
-                    onChange={(e) => setRegeneratePassword(e.target.value)}
-                    required
-                    autoComplete="current-password"
-                  />
-                </label>
+                <PasswordInput
+                  label="Current password"
+                  value={regeneratePassword}
+                  onChange={(e) => setRegeneratePassword(e.target.value)}
+                  required
+                  autoComplete="current-password"
+                />
                 <label>
                   Authentication code
                   <input
@@ -743,16 +768,13 @@ export default function SettingsPage() {
             <form className="form" onSubmit={handleDisableTotp}>
               <h3>Disable two-factor authentication</h3>
               <div className="row-form">
-                <label>
-                  Password
-                  <input
-                    type="password"
-                    value={disablePassword}
-                    onChange={(e) => setDisablePassword(e.target.value)}
-                    required
-                    autoComplete="current-password"
-                  />
-                </label>
+                <PasswordInput
+                  label="Password"
+                  value={disablePassword}
+                  onChange={(e) => setDisablePassword(e.target.value)}
+                  required
+                  autoComplete="current-password"
+                />
                 <label>
                   Recovery or authenticator code
                   <input
@@ -780,7 +802,7 @@ export default function SettingsPage() {
         ) : null}
       </section>
 
-      <section className="card">
+      <section className="card" id="sessions">
         <div className="row-between">
           <h2>Active sessions</h2>
           <button
@@ -798,7 +820,9 @@ export default function SettingsPage() {
           </div>
         ) : null}
         {sessions.error ? (
-          <div className="alert error">{errorMessage(sessions.error)}</div>
+          <div className="alert error" role="alert">
+            {errorMessage(sessions.error)}
+          </div>
         ) : null}
         <div className="history-list">
           {sessions.data?.map((session) => (
@@ -823,24 +847,25 @@ export default function SettingsPage() {
         </div>
       </section>
 
-      <section className="card card-danger">
+      <section className="card card-danger" id="danger-zone">
         <h2>Delete account</h2>
         <p className="muted small">
           Permanently removes your account, tracked pages, snapshots, change history and
           linked Telegram integration. This cannot be undone.
         </p>
         <form className="form" onSubmit={handleDelete}>
-          <label>
-            Confirm with your password
-            <input
-              type="password"
-              value={deletePassword}
-              onChange={(e) => setDeletePassword(e.target.value)}
-              required
-              autoComplete="current-password"
-            />
-          </label>
-          {deleteError ? <div className="alert error">{deleteError}</div> : null}
+          <PasswordInput
+            label="Confirm with your password"
+            value={deletePassword}
+            onChange={(e) => setDeletePassword(e.target.value)}
+            required
+            autoComplete="current-password"
+          />
+          {deleteError ? (
+            <div className="alert error" role="alert">
+              {deleteError}
+            </div>
+          ) : null}
           <div className="row-actions">
             <button className="btn btn-danger" type="submit" disabled={deleteAccount.isPending}>
               {deleteAccount.isPending ? "Deleting..." : "Delete account"}
@@ -861,6 +886,8 @@ export default function SettingsPage() {
         }}
         onCancel={() => setConfirmDeleteOpen(false)}
       />
+        </div>
+      </div>
     </div>
   );
 }

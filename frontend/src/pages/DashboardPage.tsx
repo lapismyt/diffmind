@@ -1,10 +1,17 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, errorMessage } from "../api";
 import { ConfirmDialog, PromptDialog } from "../components/Dialog";
+import {
+  CloseIcon,
+  InboxIcon,
+  PlusIcon,
+  SearchIcon,
+} from "../components/Icons";
 import TagChip from "../components/TagChip";
 import TagPicker from "../components/TagPicker";
+import { useToast } from "../components/Toast";
 import { pageLabel } from "../pageLabel";
 import type {
   Folder,
@@ -29,6 +36,28 @@ export function formatDate(value: string | null | undefined): string {
     minute: "2-digit",
     timeZoneName: "short",
   });
+}
+
+export function formatRelative(value: string | null | undefined): string {
+  if (!value) return "never";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  const diffMs = date.getTime() - Date.now();
+  if (Math.abs(diffMs) < 60_000) return "just now";
+  const formatter = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+  const units: [Intl.RelativeTimeFormatUnit, number][] = [
+    ["year", 31_536_000_000],
+    ["month", 2_592_000_000],
+    ["day", 86_400_000],
+    ["hour", 3_600_000],
+    ["minute", 60_000],
+  ];
+  for (const [unit, ms] of units) {
+    if (Math.abs(diffMs) >= ms) {
+      return formatter.format(Math.round(diffMs / ms), unit);
+    }
+  }
+  return "just now";
 }
 
 export function formatInterval(seconds: number): string {
@@ -64,6 +93,7 @@ function colorLabel(color: TagColor): string {
 export default function DashboardPage() {
   const queryClient = useQueryClient();
   const features = useFeatures();
+  const { notify } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
   const [url, setUrl] = useState("");
   const [displayName, setDisplayName] = useState("");
@@ -73,7 +103,6 @@ export default function DashboardPage() {
   const [selectedCreateTagIds, setSelectedCreateTagIds] = useState<number[]>([]);
   const [selectedCreateFolderId, setSelectedCreateFolderId] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
   const [telegramLink, setTelegramLink] = useState<TelegramLink | null>(null);
   const [showTagManager, setShowTagManager] = useState(false);
   const [tagName, setTagName] = useState("");
@@ -123,6 +152,30 @@ export default function DashboardPage() {
     sortKey !== "created:desc",
   );
   const [searchInput, setSearchInput] = useState(q);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const selectAllRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    function handleSearchShortcut(event: KeyboardEvent) {
+      if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) {
+        return;
+      }
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      event.preventDefault();
+      searchRef.current?.focus();
+    }
+    window.addEventListener("keydown", handleSearchShortcut);
+    return () => window.removeEventListener("keydown", handleSearchShortcut);
+  }, []);
 
   useEffect(() => {
     setSearchInput(q);
@@ -240,7 +293,7 @@ export default function DashboardPage() {
       setSelectedCreateTagIds([]);
       setSelectedCreateFolderId("");
       setFormError(null);
-      setNotice("Page added. The first snapshot will be taken shortly.");
+      notify("Page added. The first snapshot will be taken shortly.", "success");
       queryClient.invalidateQueries({ queryKey: ["pages"] });
       queryClient.invalidateQueries({ queryKey: ["tags"] });
       queryClient.invalidateQueries({ queryKey: ["folders"] });
@@ -251,10 +304,10 @@ export default function DashboardPage() {
   const checkNow = useMutation({
     mutationFn: (pageId: number) => api(`/pages/${pageId}/check`, { method: "POST" }),
     onSuccess: () => {
-      setNotice("Check queued.");
+      notify("Check queued.");
       setTimeout(() => queryClient.invalidateQueries({ queryKey: ["pages"] }), 1500);
     },
-    onError: (err) => setNotice(errorMessage(err)),
+    onError: (err) => notify(errorMessage(err), "error"),
   });
 
   const toggleNotify = useMutation({
@@ -265,13 +318,14 @@ export default function DashboardPage() {
       }),
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ["pages"] });
-      setNotice(
+      notify(
         data.notify_enabled
           ? `Notifications enabled for ${pageLabel(data)}.`
           : `Notifications muted for ${pageLabel(data)}.`,
+        "success",
       );
     },
-    onError: (err) => setNotice(errorMessage(err)),
+    onError: (err) => notify(errorMessage(err), "error"),
   });
 
   const deletePage = useMutation({
@@ -300,7 +354,7 @@ export default function DashboardPage() {
       queryClient.invalidateQueries({ queryKey: ["pages"] });
       queryClient.invalidateQueries({ queryKey: ["page"] });
     },
-    onError: (err) => setNotice(errorMessage(err)),
+    onError: (err) => notify(errorMessage(err), "error"),
   });
 
   const bulkAction = useMutation({
@@ -324,16 +378,17 @@ export default function DashboardPage() {
       }),
     onSuccess: (data, variables) => {
       setSelectedPageIds([]);
-      setNotice(
+      notify(
         variables.action === "delete"
           ? `Deleted ${data.deleted} ${data.deleted === 1 ? "page" : "pages"}.`
           : `Updated ${data.updated} ${data.updated === 1 ? "page" : "pages"}.`,
+        "success",
       );
       queryClient.invalidateQueries({ queryKey: ["pages"] });
       queryClient.invalidateQueries({ queryKey: ["tags"] });
       queryClient.invalidateQueries({ queryKey: ["folders"] });
     },
-    onError: (err) => setNotice(errorMessage(err)),
+    onError: (err) => notify(errorMessage(err), "error"),
   });
 
   const saveFolder = useMutation({
@@ -427,7 +482,7 @@ export default function DashboardPage() {
   const createLink = useMutation({
     mutationFn: () => api<TelegramLink>("/users/me/telegram/link", { method: "POST" }),
     onSuccess: (data) => setTelegramLink(data),
-    onError: (err) => setNotice(errorMessage(err)),
+    onError: (err) => notify(errorMessage(err), "error"),
   });
 
   const unlink = useMutation({
@@ -487,6 +542,16 @@ export default function DashboardPage() {
   const allVisibleSelected =
     visiblePageIds.length > 0 &&
     visiblePageIds.every((pageId) => selectedPageIds.includes(pageId));
+  const someVisibleSelected = visiblePageIds.some((pageId) =>
+    selectedPageIds.includes(pageId),
+  );
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate =
+        someVisibleSelected && !allVisibleSelected;
+    }
+  }, [someVisibleSelected, allVisibleSelected]);
 
   return (
     <div className="stack dashboard">
@@ -646,8 +711,6 @@ export default function DashboardPage() {
         </section>
       ) : null}
 
-      {notice ? <div className="alert info">{notice}</div> : null}
-
       <section className="card filters-card">
         <div className="row-between">
           <div>
@@ -676,15 +739,47 @@ export default function DashboardPage() {
           </div>
         </div>
         <div className="filter-grid">
-          <label className="grow">
-            Search title or URL
-            <input
-              type="search"
-              value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="Search by title or URL"
-            />
-          </label>
+          <div className="form-field grow">
+            <label className="field-label" htmlFor="pages-search">
+              Search title or URL
+            </label>
+            <div className="search-field">
+              <SearchIcon className="search-icon" />
+              <input
+                id="pages-search"
+                ref={searchRef}
+                type="search"
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape" && searchInput) {
+                    e.preventDefault();
+                    setSearchInput("");
+                  }
+                }}
+                placeholder="Search by title or URL"
+                aria-keyshortcuts="/"
+                title="Press / to search"
+              />
+              {searchInput ? (
+                <button
+                  type="button"
+                  className="search-clear"
+                  aria-label="Clear search"
+                  onClick={() => {
+                    setSearchInput("");
+                    searchRef.current?.focus();
+                  }}
+                >
+                  <CloseIcon />
+                </button>
+              ) : (
+                <kbd className="search-kbd" aria-hidden="true">
+                  /
+                </kbd>
+              )}
+            </div>
+          </div>
           <label>
             Status
             <select
@@ -991,8 +1086,10 @@ export default function DashboardPage() {
           {visiblePageIds.length > 0 ? (
             <label className="select-all">
               <input
+                ref={selectAllRef}
                 type="checkbox"
                 checked={allVisibleSelected}
+                aria-label="Select all visible pages"
                 onChange={() =>
                   setSelectedPageIds(
                     allVisibleSelected ? [] : visiblePageIds,
@@ -1134,9 +1231,14 @@ export default function DashboardPage() {
           </div>
         ) : null}
         {pages.isLoading ? (
-          <div className="card loading-card">
-            <span className="spinner" aria-hidden="true" />
-            <span className="muted">Loading...</span>
+          <div className="skeleton-stack" role="status" aria-label="Loading pages">
+            {[0, 1, 2].map((index) => (
+              <div key={index} className="card skeleton-card" aria-hidden="true">
+                <span className="skeleton skeleton-title" />
+                <span className="skeleton skeleton-line" />
+                <span className="skeleton skeleton-meta" />
+              </div>
+            ))}
           </div>
         ) : null}
         {pages.error ? <div className="alert error">{errorMessage(pages.error)}</div> : null}
@@ -1144,7 +1246,7 @@ export default function DashboardPage() {
           hasFilters ? (
             <div className="card empty-state">
               <span className="empty-icon" aria-hidden="true">
-                ⌕
+                <SearchIcon />
               </span>
               <p>No pages match your filters.</p>
               <button className="btn" type="button" onClick={clearFilters}>
@@ -1154,7 +1256,7 @@ export default function DashboardPage() {
           ) : (
             <div className="card empty-state">
               <span className="empty-icon" aria-hidden="true">
-                +
+                <PlusIcon />
               </span>
               <p>No pages yet. Add the first one above.</p>
             </div>
@@ -1218,11 +1320,25 @@ export default function DashboardPage() {
             <div className="meta-grid">
               <div>
                 <span className="muted small">Last checked</span>
-                <div>{formatDate(page.last_checked_at)}</div>
+                <div>
+                  <time
+                    dateTime={page.last_checked_at ?? undefined}
+                    title={formatDate(page.last_checked_at)}
+                  >
+                    {formatRelative(page.last_checked_at)}
+                  </time>
+                </div>
               </div>
               <div>
                 <span className="muted small">Last change</span>
-                <div>{formatDate(page.last_change_at)}</div>
+                <div>
+                  <time
+                    dateTime={page.last_change_at ?? undefined}
+                    title={formatDate(page.last_change_at)}
+                  >
+                    {formatRelative(page.last_change_at)}
+                  </time>
+                </div>
               </div>
               <div>
                 <span className="muted small">Interval</span>

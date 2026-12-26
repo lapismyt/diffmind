@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import {
   Link,
@@ -20,6 +20,24 @@ import SettingsPage from "./pages/SettingsPage";
 import VerifyEmailPage from "./pages/VerifyEmailPage";
 import type { User } from "./types";
 
+function routeTitle(pathname: string): string {
+  if (pathname === "/") return "Dashboard";
+  if (pathname.startsWith("/pages/")) return "Page history";
+  if (pathname === "/settings") return "Settings";
+  if (pathname === "/forgot-password") return "Reset password";
+  if (pathname === "/reset-password") return "Choose a new password";
+  if (pathname === "/verify-email") return "Email verification";
+  return "DiffMind";
+}
+
+function ScrollToTop() {
+  const { pathname } = useLocation();
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
+  }, [pathname]);
+  return null;
+}
+
 function Shell() {
   const me = useQuery<User>({
     queryKey: ["me"],
@@ -38,6 +56,9 @@ function Shell() {
 
   return (
     <div className="app">
+      <a href="#main-content" className="skip-link">
+        Skip to main content
+      </a>
       <header className="topbar">
         <div className="topbar-inner">
           <Link to="/" className="brand">
@@ -66,13 +87,17 @@ function Shell() {
                 <span className="user-email">{me.data.email}</span>
               </span>
             ) : null}
-            <button className="btn btn-ghost btn-sm" onClick={handleLogout}>
+            <button
+              className="btn btn-ghost btn-sm"
+              type="button"
+              onClick={handleLogout}
+            >
               Log out
             </button>
           </div>
         </div>
       </header>
-      <main className="container">
+      <main className="container" id="main-content" tabIndex={-1}>
         <Outlet />
       </main>
     </div>
@@ -83,6 +108,14 @@ export default function App() {
   const [token, setTokenState] = useState<string | null>(getToken());
   const [bootstrapping, setBootstrapping] = useState(true);
   const location = useLocation();
+  const queryClient = useQueryClient();
+
+  useEffect(() => {
+    document.title =
+      location.pathname === "/"
+        ? "DiffMind — web page change tracker"
+        : `${routeTitle(location.pathname)} · DiffMind`;
+  }, [location.pathname]);
 
   useEffect(() => {
     const handler = () => {
@@ -91,6 +124,14 @@ export default function App() {
     window.addEventListener("diffmind:unauthorized", handler);
     return () => window.removeEventListener("diffmind:unauthorized", handler);
   }, []);
+
+  useEffect(() => {
+    if (!token) {
+      // Drop cached data from a previous session so it never flashes after
+      // signing in as another account.
+      queryClient.clear();
+    }
+  }, [token, queryClient]);
 
   useEffect(() => {
     let cancelled = false;
@@ -119,7 +160,7 @@ export default function App() {
   if (bootstrapping) {
     return (
       <div className="auth-wrap">
-        <div className="auth-card auth-loading">
+        <div className="auth-card auth-loading" role="status" aria-live="polite">
           <BrandMark size="lg" />
           <p className="muted">Loading...</p>
         </div>
@@ -139,13 +180,16 @@ export default function App() {
   }
 
   return (
-    <Routes>
-      <Route element={<Shell />}>
-        <Route path="/" element={<DashboardPage />} />
-        <Route path="/pages/:pageId" element={<PageDetailPage />} />
-        <Route path="/settings" element={<SettingsPage />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Route>
-    </Routes>
+    <>
+      <ScrollToTop />
+      <Routes>
+        <Route element={<Shell />}>
+          <Route path="/" element={<DashboardPage />} />
+          <Route path="/pages/:pageId" element={<PageDetailPage />} />
+          <Route path="/settings" element={<SettingsPage />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Route>
+      </Routes>
+    </>
   );
 }

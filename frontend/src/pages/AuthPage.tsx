@@ -2,6 +2,8 @@ import { FormEvent, useState } from "react";
 import { Link } from "react-router-dom";
 import { ApiError, api, errorMessage } from "../api";
 import BrandMark from "../components/BrandMark";
+import { SpinnerIcon } from "../components/Icons";
+import PasswordInput from "../components/PasswordInput";
 import type { TwoFactorChallenge, User } from "../types";
 import { useFeatures } from "../useFeatures";
 
@@ -66,6 +68,13 @@ export default function AuthPage({ onAuthed }: Props) {
     setInfo(null);
   }
 
+  function switchMode(next: "login" | "register") {
+    setMode(next);
+    setError(null);
+    setInfo(null);
+    setNeedsVerification(false);
+  }
+
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
     setError(null);
@@ -126,9 +135,18 @@ export default function AuthPage({ onAuthed }: Props) {
             We sent a verification link to <strong>{pendingEmail}</strong>. Open it
             to finish creating your account.
           </p>
-          {info ? <div className="alert success">{info}</div> : null}
-          {error ? <div className="alert error">{error}</div> : null}
+          {info ? (
+            <div className="alert success" role="status">
+              {info}
+            </div>
+          ) : null}
+          {error ? (
+            <div className="alert error" role="alert">
+              {error}
+            </div>
+          ) : null}
           <button className="btn btn-primary" onClick={resend} disabled={loading}>
+            {loading ? <SpinnerIcon /> : null}
             {loading ? "Please wait..." : "Resend verification email"}
           </button>
           <button
@@ -172,11 +190,17 @@ export default function AuthPage({ onAuthed }: Props) {
                 required
                 autoFocus
                 autoComplete="one-time-code"
+                inputMode="numeric"
                 placeholder="123456 or XXXX-XXXX"
               />
             </label>
-            {error ? <div className="alert error">{error}</div> : null}
+            {error ? (
+              <div className="alert error" role="alert">
+                {error}
+              </div>
+            ) : null}
             <button className="btn btn-primary" type="submit" disabled={loading}>
+              {loading ? <SpinnerIcon /> : null}
               {loading ? "Please wait..." : "Verify"}
             </button>
             <button
@@ -206,17 +230,19 @@ export default function AuthPage({ onAuthed }: Props) {
         <p className="muted auth-lead">
           Track web page changes, get Telegram alerts and ask AI about the history.
         </p>
-        <div className="tabs">
+        <div className="tabs" role="group" aria-label="Authentication mode">
           <button
             className={mode === "login" ? "tab active" : "tab"}
-            onClick={() => setMode("login")}
+            aria-pressed={mode === "login"}
+            onClick={() => switchMode("login")}
             type="button"
           >
             Sign in
           </button>
           <button
             className={mode === "register" ? "tab active" : "tab"}
-            onClick={() => setMode("register")}
+            aria-pressed={mode === "register"}
+            onClick={() => switchMode("register")}
             type="button"
           >
             Create account
@@ -234,21 +260,27 @@ export default function AuthPage({ onAuthed }: Props) {
               placeholder="you@example.com"
             />
           </label>
-          <label>
-            Password
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required
-              minLength={8}
-              autoComplete={mode === "login" ? "current-password" : "new-password"}
-              placeholder="At least 8 characters"
-            />
-          </label>
-          {error ? <div className="alert error">{error}</div> : null}
-          {info ? <div className="alert success">{info}</div> : null}
+          <PasswordInput
+            label="Password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            required
+            minLength={8}
+            autoComplete={mode === "login" ? "current-password" : "new-password"}
+            placeholder="At least 8 characters"
+          />
+          {error ? (
+            <div className="alert error" role="alert">
+              {error}
+            </div>
+          ) : null}
+          {info ? (
+            <div className="alert success" role="status">
+              {info}
+            </div>
+          ) : null}
           <button className="btn btn-primary" type="submit" disabled={loading}>
+            {loading ? <SpinnerIcon /> : null}
             {loading
               ? "Please wait..."
               : mode === "login"

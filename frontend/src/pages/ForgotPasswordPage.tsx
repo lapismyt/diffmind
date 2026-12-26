@@ -2,6 +2,7 @@ import { FormEvent, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, errorMessage } from "../api";
 import BrandMark from "../components/BrandMark";
+import { SpinnerIcon } from "../components/Icons";
 
 export default function ForgotPasswordPage() {
   const [email, setEmail] = useState("");
@@ -38,7 +39,7 @@ export default function ForgotPasswordPage() {
         </div>
         <h2 className="auth-title">Reset password</h2>
         {sent ? (
-          <div className="alert success">
+          <div className="alert success" role="status">
             If an account exists for that address, a password reset email is on
             its way. Check your inbox and spam folder.
           </div>
@@ -58,8 +59,13 @@ export default function ForgotPasswordPage() {
                 placeholder="you@example.com"
               />
             </label>
-            {error ? <div className="alert error">{error}</div> : null}
+            {error ? (
+              <div className="alert error" role="alert">
+                {error}
+              </div>
+            ) : null}
             <button className="btn btn-primary" type="submit" disabled={loading}>
+              {loading ? <SpinnerIcon /> : null}
               {loading ? "Please wait..." : "Send reset link"}
             </button>
           </form>

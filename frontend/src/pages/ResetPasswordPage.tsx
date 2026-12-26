@@ -2,6 +2,8 @@ import { FormEvent, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, errorMessage } from "../api";
 import BrandMark from "../components/BrandMark";
+import { SpinnerIcon } from "../components/Icons";
+import PasswordInput from "../components/PasswordInput";
 
 export default function ResetPasswordPage() {
   const [searchParams] = useSearchParams();
@@ -49,37 +51,36 @@ export default function ResetPasswordPage() {
         </div>
         <h2 className="auth-title">Choose a new password</h2>
         {done ? (
-          <div className="alert success">
+          <div className="alert success" role="status">
             Your password has been reset. All existing sessions were signed out.
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="form" noValidate>
-            <label>
-              New password
-              <input
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required
-                minLength={8}
-                autoComplete="new-password"
-                placeholder="At least 8 characters"
-              />
-            </label>
-            <label>
-              Confirm password
-              <input
-                type="password"
-                value={confirm}
-                onChange={(e) => setConfirm(e.target.value)}
-                required
-                minLength={8}
-                autoComplete="new-password"
-                placeholder="Repeat the password"
-              />
-            </label>
-            {error ? <div className="alert error">{error}</div> : null}
+            <PasswordInput
+              label="New password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              required
+              minLength={8}
+              autoComplete="new-password"
+              placeholder="At least 8 characters"
+            />
+            <PasswordInput
+              label="Confirm password"
+              value={confirm}
+              onChange={(e) => setConfirm(e.target.value)}
+              required
+              minLength={8}
+              autoComplete="new-password"
+              placeholder="Repeat the password"
+            />
+            {error ? (
+              <div className="alert error" role="alert">
+                {error}
+              </div>
+            ) : null}
             <button className="btn btn-primary" type="submit" disabled={loading}>
+              {loading ? <SpinnerIcon /> : null}
               {loading ? "Please wait..." : "Reset password"}
             </button>
           </form>
