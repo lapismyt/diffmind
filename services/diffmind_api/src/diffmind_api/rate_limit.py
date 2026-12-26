@@ -45,7 +45,12 @@ async def enforce_rate_limit(
     try:
         current, ttl = await redis.eval(_INCREMENT_SCRIPT, 1, key, str(window_seconds))
     except RedisError:
-        logger.exception("Redis is unavailable, skipping rate limit %s", scope)
+        logger.exception("Redis is unavailable while checking rate limit %s", scope)
+        if settings.rate_limit_fail_closed:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Rate limiting is temporarily unavailable",
+            ) from None
         return
 
     current = int(current)

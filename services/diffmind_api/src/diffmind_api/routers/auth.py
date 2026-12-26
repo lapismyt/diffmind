@@ -42,6 +42,7 @@ from diffmind_api.password_reset import queue_password_reset_email
 from diffmind_api.password_security import ensure_password_not_breached
 from diffmind_api.rate_limit import client_ip, enforce_rate_limit
 from diffmind_api.security import (
+    DUMMY_PASSWORD_HASH,
     CurrentAuthDep,
     clear_refresh_cookie,
     create_access_token,
@@ -75,7 +76,9 @@ from diffmind_api.totp import (
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
-def _token_response(user_id: int, session_id, refresh_token: str, response: Response):
+def _token_response(
+    user_id: int, session_id: uuid.UUID, refresh_token: str, response: Response
+) -> TokenResponse:
     set_refresh_cookie(response, refresh_token)
     return TokenResponse(
         access_token=create_access_token(user_id, session_id),
@@ -127,7 +130,7 @@ async def login(
     request: Request,
     response: Response,
     db_session: DbSessionDep,
-) -> TokenResponse:
+) -> TokenResponse | TwoFactorChallengeResponse:
     await enforce_rate_limit(
         "login:ip",
         client_ip(request),
@@ -144,9 +147,11 @@ async def login(
         select(User).where(func.lower(User.email) == str(req.email).lower())
     )
     user = result.scalar_one_or_none()
-    if user is None or not verify_password(
-        req.password.get_secret_value(), user.password_hash
-    ):
+    password_valid = verify_password(
+        req.password.get_secret_value(),
+        user.password_hash if user is not None else DUMMY_PASSWORD_HASH,
+    )
+    if user is None or not password_valid:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password",
@@ -327,8 +332,6 @@ async def resend_verification_email(
         .with_for_update()
     )
     user = result.scalar_one_or_none()
-    if user is not None:
-        apply_request_timezone(request, user)
     if (
         settings.email_verification_enabled
         and user is not None
@@ -366,8 +369,6 @@ async def forgot_password(
         .with_for_update()
     )
     user = result.scalar_one_or_none()
-    if user is not None:
-        apply_request_timezone(request, user)
     if settings.password_reset_enabled and user is not None:
         cooldown = timedelta(seconds=settings.password_reset_cooldown_seconds)
         if (
@@ -427,6 +428,12 @@ async def change_password(
     db_session: DbSessionDep,
 ) -> Response:
     user = auth.user
+    await enforce_rate_limit(
+        "password-change:user",
+        str(user.id),
+        settings.rate_limit_password_change_per_user_per_minute,
+        60,
+    )
     if not verify_password(req.current_password.get_secret_value(), user.password_hash):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

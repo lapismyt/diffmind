@@ -1,8 +1,14 @@
+from cryptography.fernet import Fernet
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+DEFAULT_JWT_SECRET = "change-me-in-production"
+DEFAULT_INTERNAL_TOKEN = "change-me-internal-token"
+DEFAULT_TOTP_ENCRYPTION_KEY = "ZGlmZm1pbmQtZGV2LXRvdHAta2V5LTAxMjM0NTY3ODk="
+
 
 class Settings(BaseSettings):
+    environment: str = "development"
     database_url: str
     rabbitmq_url: str
     redis_url: str
@@ -11,15 +17,16 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     log_format: str = "text"
 
-    jwt_secret: str = "change-me-in-production"
-    totp_encryption_key: str = "ZGlmZm1pbmQtZGV2LXRvdHAta2V5LTAxMjM0NTY3ODk="
+    jwt_secret: str = DEFAULT_JWT_SECRET
+    totp_encryption_key: str = DEFAULT_TOTP_ENCRYPTION_KEY
     two_factor_challenge_ttl_seconds: int = 300
     access_token_ttl_minutes: int = 15
     refresh_token_ttl_days: int = 30
+    refresh_reuse_grace_seconds: int = 5
     cookie_secure: bool = False
 
     scraper_url: str = "http://scraper:8001"
-    internal_token: str = "change-me-internal-token"
+    internal_token: str = DEFAULT_INTERNAL_TOKEN
     telegram_bot_token: str | None = None
     telegram_bot_username: str = "diffmind_bot"
     frontend_url: str = "http://localhost:8080"
@@ -45,6 +52,7 @@ class Settings(BaseSettings):
     smtp_from_email: str | None = None
 
     rate_limit_enabled: bool = True
+    rate_limit_fail_closed: bool = True
     rate_limit_login_per_ip_per_minute: int = 10
     rate_limit_login_per_email_per_minute: int = 5
     rate_limit_register_per_ip_per_hour: int = 5
@@ -52,6 +60,7 @@ class Settings(BaseSettings):
     rate_limit_ai_per_user_per_hour: int = 30
     rate_limit_checks_per_user_per_minute: int = 10
     rate_limit_password_reset_per_ip_per_minute: int = 10
+    rate_limit_password_change_per_user_per_minute: int = 10
     rate_limit_refresh_per_ip_per_minute: int = 60
     rate_limit_verify_per_ip_per_minute: int = 10
     rate_limit_2fa_per_ip_per_minute: int = 10
@@ -93,6 +102,47 @@ class Settings(BaseSettings):
     def validate_metrics_settings(self) -> Settings:
         if self.metrics_enabled and not self.metrics_token:
             raise ValueError("METRICS_ENABLED requires METRICS_TOKEN")
+        return self
+
+    @model_validator(mode="after")
+    def validate_production_settings(self) -> Settings:
+        if self.environment.strip().lower() != "production":
+            return self
+        if (
+            len(self.jwt_secret) < 32
+            or self.jwt_secret == DEFAULT_JWT_SECRET
+            or self.jwt_secret.startswith("replace-with")
+        ):
+            raise ValueError(
+                "JWT_SECRET must be a unique secret of at least 32 characters "
+                "in production"
+            )
+        if (
+            len(self.internal_token) < 24
+            or self.internal_token == DEFAULT_INTERNAL_TOKEN
+            or self.internal_token.startswith("replace-with")
+        ):
+            raise ValueError(
+                "INTERNAL_TOKEN must be a unique secret of at least 24 characters "
+                "in production"
+            )
+        if (
+            self.totp_encryption_key.startswith("replace-with")
+            or self.totp_encryption_key == DEFAULT_TOTP_ENCRYPTION_KEY
+        ):
+            raise ValueError(
+                "TOTP_ENCRYPTION_KEY must be a unique Fernet key in production"
+            )
+        try:
+            Fernet(self.totp_encryption_key.encode())
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                "TOTP_ENCRYPTION_KEY must be a valid Fernet key in production"
+            ) from exc
+        if not self.cookie_secure:
+            raise ValueError("COOKIE_SECURE must be true in production")
+        if not self.rate_limit_fail_closed:
+            raise ValueError("RATE_LIMIT_FAIL_CLOSED must remain true in production")
         return self
 
 

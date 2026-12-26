@@ -102,6 +102,8 @@ async def test_page_ignore_patterns_validation_and_paused_check(client):
     assert checked.json() == {"queued": True}
     page_after_check = (await client.get(f"/pages/{page_id}", headers=headers)).json()
     next_check = datetime.fromisoformat(page_after_check["next_check_at"])
+    if next_check.tzinfo is None:
+        next_check = next_check.replace(tzinfo=UTC)
     assert abs((next_check - datetime.now(UTC)).total_seconds()) < 10
 
     paused = await client.patch(
@@ -146,7 +148,7 @@ def enable_email_verification(monkeypatch) -> None:
     monkeypatch.setattr(api_settings, "email_verification_resend_cooldown_seconds", 60)
 
 
-async def get_pending_email(email: str) -> EmailMessage:
+async def get_pending_email(email: str) -> EmailMessage | None:
     async with async_session_maker() as session:
         result = await session.execute(
             select(EmailMessage)
@@ -173,7 +175,9 @@ async def test_registration_is_immediate_when_verification_disabled(client):
 
 
 @pytest.mark.asyncio
-async def test_timezone_is_stored_and_auto_updated(client, monkeypatch):
+async def test_timezone_is_stored_and_unauthenticated_email_requests_cannot_change_it(
+    client, monkeypatch
+):
     enable_email_verification(monkeypatch)
     response = await client.post(
         "/auth/register",
@@ -194,7 +198,7 @@ async def test_timezone_is_stored_and_auto_updated(client, monkeypatch):
         ).scalar_one()
         assert user.timezone == "Europe/Moscow"
 
-    # A new browser timezone is picked up on the next email-related request.
+    # An unauthenticated email request must not overwrite the stored timezone.
     resend = await client.post(
         "/auth/verify-email/resend",
         headers={"X-Timezone": "America/New_York"},
@@ -208,7 +212,22 @@ async def test_timezone_is_stored_and_auto_updated(client, monkeypatch):
                 select(User).where(User.email == "timezone@example.com")
             )
         ).scalar_one()
-        assert user.timezone == "America/New_York"
+        assert user.timezone == "Europe/Moscow"
+
+    # An authenticated login may still update it.
+    login_response = await client.post(
+        "/auth/login",
+        headers={"X-Timezone": "America/New_York"},
+        json={"email": "timezone@example.com", "password": "password123"},
+    )
+    assert login_response.status_code == 403
+    async with async_session_maker() as session:
+        user = (
+            await session.execute(
+                select(User).where(User.email == "timezone@example.com")
+            )
+        ).scalar_one()
+        assert user.timezone == "Europe/Moscow"
 
 
 @pytest.mark.asyncio

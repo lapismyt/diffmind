@@ -19,6 +19,10 @@ from diffmind_api.settings import settings
 password_hasher = PasswordHash((Argon2Hasher(),))
 bearer_scheme = HTTPBearer(auto_error=False)
 
+# Verifying against a real hash for unknown accounts keeps login timing similar
+# to the wrong-password path and avoids leaking which emails are registered.
+DUMMY_PASSWORD_HASH = password_hasher.hash("diffmind-dummy-password")
+
 JWT_ALGORITHM = "HS256"
 
 
@@ -91,7 +95,7 @@ async def get_current_auth(
             credentials.credentials, settings.jwt_secret, algorithms=[JWT_ALGORITHM]
         )
         if payload.get("type") != "access":
-            raise ValueError("Wrong token type")
+            raise ValueError("Wrong token type")  # noqa: TRY301
         user_id = int(payload["sub"])
         session_id = uuid.UUID(str(payload["sid"]))
     except (jwt.PyJWTError, KeyError, TypeError, ValueError) as exc:

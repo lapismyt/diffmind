@@ -49,7 +49,7 @@ async def test_login_rate_limit_returns_429_with_retry_after(client, monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_rate_limit_fails_open_when_redis_is_unavailable(client, monkeypatch):
+async def test_rate_limit_fails_closed_when_redis_is_unavailable(client, monkeypatch):
     monkeypatch.setattr(api_settings, "rate_limit_login_per_ip_per_minute", 1)
     monkeypatch.setattr(api_settings, "rate_limit_login_per_email_per_minute", 10)
 
@@ -62,9 +62,16 @@ async def test_rate_limit_fails_open_when_redis_is_unavailable(client, monkeypat
     for _ in range(2):
         response = await client.post(
             "/auth/login",
-            json={"email": "open@example.com", "password": "wrong-password"},
+            json={"email": "closed@example.com", "password": "wrong-password"},
         )
-        assert response.status_code == 401
+        assert response.status_code == 503
+
+    monkeypatch.setattr(api_settings, "rate_limit_fail_closed", False)
+    response = await client.post(
+        "/auth/login",
+        json={"email": "closed@example.com", "password": "wrong-password"},
+    )
+    assert response.status_code == 401
 
 
 @pytest.mark.asyncio
@@ -134,7 +141,8 @@ async def test_ready_checks_dependencies_and_metrics_are_protected(client, monke
     monkeypatch.setattr(api_redis, "ping", broken_ping)
     not_ready = await client.get("/ready")
     assert not_ready.status_code == 503
-    assert "error" in not_ready.json()["checks"]["redis"]
+    assert not_ready.json()["checks"]["redis"] == "error"
+    assert "redis down" not in not_ready.text
     monkeypatch.undo()
 
     monkeypatch.setattr(api_settings, "metrics_enabled", True)
@@ -158,6 +166,31 @@ async def test_request_id_header_is_propagated(client):
     assert response.headers["X-Request-ID"] == "req-abc-123"
     generated = await client.get("/health")
     assert generated.headers.get("X-Request-ID")
+
+
+@pytest.mark.asyncio
+async def test_security_headers_and_json_internal_error_response(monkeypatch):
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.get("/health")
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert response.headers["X-Frame-Options"] == "DENY"
+    assert response.headers["Referrer-Policy"] == "no-referrer"
+
+    def broken_client():
+        raise RuntimeError("secret internal failure detail")
+
+    monkeypatch.setattr("diffmind_api.routers.features.get_llm_client", broken_client)
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        failed = await client.get(
+            "/features", headers={"X-Request-ID": "req-error-500"}
+        )
+    assert failed.status_code == 500
+    assert failed.json() == {"detail": "Internal server error"}
+    assert "secret internal failure detail" not in failed.text
+    assert failed.headers["X-Request-ID"] == "req-error-500"
+    assert failed.headers["X-Content-Type-Options"] == "nosniff"
 
 
 def test_json_log_formatter_includes_context():

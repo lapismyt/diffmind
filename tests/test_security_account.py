@@ -4,6 +4,8 @@ import httpx
 import pytest
 from diffmind_api import password_security
 from diffmind_api.main import app
+from diffmind_api.routers import auth as auth_router
+from diffmind_api.security import DUMMY_PASSWORD_HASH
 from diffmind_api.settings import settings as api_settings
 from fastapi import HTTPException
 
@@ -44,15 +46,15 @@ class _FakeResponse:
         if self.status_code >= 400:
             raise httpx.HTTPStatusError(
                 "error",
-                request=None,
-                response=None,  # type: ignore[arg-type]
+                request=httpx.Request("GET", "https://test"),
+                response=httpx.Response(self.status_code),
             )
 
 
 @pytest.mark.asyncio
 async def test_hibp_rejects_breached_password(monkeypatch):
     password = "password123"
-    digest = hashlib.sha1(password.encode()).hexdigest().upper()
+    digest = hashlib.sha1(password.encode()).hexdigest().upper()  # noqa: S324
     prefix, suffix = digest[:5], digest[5:]
     seen: list[str] = []
 
@@ -124,6 +126,41 @@ async def test_registration_invokes_breach_check(client, monkeypatch):
     )
     assert response.status_code == 400
     assert response.json()["detail"] == "breached"
+
+
+@pytest.mark.asyncio
+async def test_unknown_account_login_verifies_dummy_hash(client, monkeypatch):
+    calls: list[str] = []
+    original = auth_router.verify_password
+
+    def spy(password: str, password_hash: str) -> bool:
+        calls.append(password_hash)
+        return original(password, password_hash)
+
+    monkeypatch.setattr(auth_router, "verify_password", spy)
+    response = await client.post(
+        "/auth/login",
+        json={"email": "missing@example.com", "password": "password123"},
+    )
+    assert response.status_code == 401
+    assert calls == [DUMMY_PASSWORD_HASH]
+
+
+@pytest.mark.asyncio
+async def test_password_change_is_rate_limited(client, monkeypatch):
+    headers = await register_and_login(client, "changeme@example.com")
+    monkeypatch.setattr(
+        api_settings, "rate_limit_password_change_per_user_per_minute", 1
+    )
+    payload = {
+        "current_password": "wrong-password",
+        "new_password": "newpassword123",
+    }
+    first = await client.post("/auth/password/change", headers=headers, json=payload)
+    second = await client.post("/auth/password/change", headers=headers, json=payload)
+    assert first.status_code == 400
+    assert second.status_code == 429
+    assert int(second.headers["Retry-After"]) > 0
 
 
 @pytest.mark.asyncio

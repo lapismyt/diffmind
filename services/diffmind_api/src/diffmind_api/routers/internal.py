@@ -5,6 +5,7 @@ from typing import Annotated
 from diffmind_core.db import Change, TrackedPage, User
 from fastapi import APIRouter, Depends, Header, HTTPException, status
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 
 from diffmind_api.db import DbSessionDep
 from diffmind_api.helpers import (
@@ -63,11 +64,13 @@ async def _get_user_by_tg_id(db_session: DbSessionDep, tg_id: int) -> User:
 async def link_telegram(req: InternalLinkRequest, db_session: DbSessionDep) -> User:
     now = datetime.now(UTC)
     result = await db_session.execute(
-        select(User).where(
+        select(User)
+        .where(
             User.tg_link_code == req.code,
             User.tg_link_expires_at.is_not(None),
             User.tg_link_expires_at > now,
         )
+        .with_for_update()
     )
     user = result.scalar_one_or_none()
     if user is None:
@@ -84,8 +87,15 @@ async def link_telegram(req: InternalLinkRequest, db_session: DbSessionDep) -> U
     user.tg_id = req.tg_id
     user.tg_link_code = None
     user.tg_link_expires_at = None
-    await db_session.flush()
-    await db_session.commit()
+    try:
+        await db_session.flush()
+        await db_session.commit()
+    except IntegrityError as exc:
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Telegram account is already linked",
+        ) from exc
     return user
 
 

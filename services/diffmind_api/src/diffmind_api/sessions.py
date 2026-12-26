@@ -41,6 +41,7 @@ def create_session(
     user_id: int,
     request: Request | None = None,
     now: datetime | None = None,
+    family_id: uuid.UUID | None = None,
 ) -> SessionTokens:
     now = now or datetime.now(UTC)
     refresh_token = secrets.token_urlsafe(48)
@@ -49,6 +50,7 @@ def create_session(
         id=uuid.uuid4(),
         user_id=user_id,
         token_hash=hash_refresh_token(refresh_token),
+        family_id=family_id or uuid.uuid4(),
         expires_at=now + timedelta(days=settings.refresh_token_ttl_days),
         last_used_at=now,
         user_agent=user_agent,
@@ -115,10 +117,22 @@ async def rotate_refresh_token(
     if current is None:
         raise SessionError("Invalid refresh token")
     if current.revoked_at is not None:
-        # A revoked token was replayed: invalidate the whole session family.
-        await revoke_all_sessions(db_session, current.user_id, now=now)
-        await db_session.commit()
-        raise SessionError("Refresh token has been revoked")
+        # Replays outside the grace window invalidate only the token family, so a
+        # stolen old token cannot log the user out of unrelated devices.
+        grace = timedelta(seconds=max(0, settings.refresh_reuse_grace_seconds))
+        if current.revoked_at < now - grace:
+            await db_session.execute(
+                update(RefreshSession)
+                .where(
+                    RefreshSession.user_id == current.user_id,
+                    RefreshSession.family_id == current.family_id,
+                    RefreshSession.revoked_at.is_(None),
+                )
+                .values(revoked_at=now)
+            )
+            await db_session.commit()
+            raise SessionError("Refresh token has been revoked")
+        raise SessionError("Refresh token has already been rotated")
     if current.expires_at <= now:
         current.revoked_at = now
         await db_session.commit()
@@ -126,4 +140,10 @@ async def rotate_refresh_token(
 
     current.revoked_at = now
     current.last_used_at = now
-    return create_session(db_session, current.user_id, request, now)
+    return create_session(
+        db_session,
+        current.user_id,
+        request,
+        now,
+        family_id=current.family_id,
+    )

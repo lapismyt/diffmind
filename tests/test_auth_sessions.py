@@ -36,7 +36,8 @@ async def register_and_login(client: httpx.AsyncClient, email: str):
 
 
 @pytest.mark.asyncio
-async def test_login_refresh_rotation_reuse_detection_and_logout(client):
+async def test_login_refresh_rotation_reuse_detection_and_logout(client, monkeypatch):
+    monkeypatch.setattr(api_settings, "refresh_reuse_grace_seconds", 0)
     headers, body = await register_and_login(client, "session@example.com")
     assert body["expires_in"] == api_settings.access_token_ttl_minutes * 60
     assert client.cookies.get("diffmind_refresh")
@@ -47,22 +48,44 @@ async def test_login_refresh_rotation_reuse_detection_and_logout(client):
     refreshed = await client.post("/auth/refresh")
     assert refreshed.status_code == 200, refreshed.text
     new_refresh = client.cookies.get("diffmind_refresh")
-    assert new_refresh and new_refresh != old_refresh
+    assert new_refresh
+    assert new_refresh != old_refresh
     new_headers = {"Authorization": f"Bearer {refreshed.json()['access_token']}"}
     assert (await client.get("/users/me", headers=new_headers)).status_code == 200
 
-    # Replaying a rotated token revokes the whole session family.
+    # A separate device/session family survives a replay of the first family.
+    other_headers, _ = await login(client, "session@example.com")
+
+    # Replaying a rotated token revokes the whole token family.
     replay = await client.post(
         "/auth/refresh", cookies={"diffmind_refresh": old_refresh}
     )
     assert replay.status_code == 401
     assert (await client.get("/users/me", headers=new_headers)).status_code == 401
+    assert (await client.get("/users/me", headers=other_headers)).status_code == 200
 
     # A fresh login can be terminated with logout.
-    headers2, _ = await login(client, "session@example.com")
-    logged_out = await client.post("/auth/logout", headers=headers2)
+    logout_headers, _ = await login(client, "session@example.com")
+    logged_out = await client.post("/auth/logout", headers=logout_headers)
     assert logged_out.status_code == 204
-    assert (await client.get("/users/me", headers=headers2)).status_code == 401
+    assert (await client.get("/users/me", headers=logout_headers)).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_concurrent_refresh_replay_within_grace_keeps_family_alive(client):
+    await register_and_login(client, "grace@example.com")
+    old_refresh = client.cookies.get("diffmind_refresh")
+    assert old_refresh
+
+    refreshed = await client.post("/auth/refresh")
+    assert refreshed.status_code == 200, refreshed.text
+    new_headers = {"Authorization": f"Bearer {refreshed.json()['access_token']}"}
+
+    replay = await client.post(
+        "/auth/refresh", cookies={"diffmind_refresh": old_refresh}
+    )
+    assert replay.status_code == 401
+    assert (await client.get("/users/me", headers=new_headers)).status_code == 200
 
 
 @pytest.mark.asyncio
@@ -204,6 +227,7 @@ async def test_change_password_requires_current_and_revokes_sessions(client):
             .scalars()
             .all()
         )
-        assert sessions and all(item.revoked_at is not None for item in sessions)
+        assert sessions
+        assert all(item.revoked_at is not None for item in sessions)
 
     await login(client, "change@example.com", "newpassword123")

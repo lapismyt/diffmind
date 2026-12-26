@@ -33,12 +33,18 @@ configure_logging("api", settings.log_level, settings.log_format)
 logger = logging.getLogger(__name__)
 
 EXEMPT_FROM_JSON_ENFORCEMENT = {"/metrics", "/health", "/ready"}
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+}
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
+async def lifespan(_app: FastAPI):
     yield
     await close_redis()
+    await async_engine.dispose()
 
 
 app = FastAPI(title="diffmind-api-v1", lifespan=lifespan)
@@ -94,11 +100,31 @@ def _validation_detail(exc: RequestValidationError) -> str:
 
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(
-    request: Request, exc: RequestValidationError
+    _request: Request, exc: RequestValidationError
 ) -> JSONResponse:
     return JSONResponse(
         status_code=422,
         content={"detail": _validation_detail(exc)},
+    )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    request_id = getattr(request.state, "request_id", None)
+    logger.error(
+        "Unhandled error while processing %s %s",
+        request.method,
+        request.url.path,
+        exc_info=exc,
+        extra={"request_id": request_id},
+    )
+    headers = dict(SECURITY_HEADERS)
+    if request_id:
+        headers["X-Request-ID"] = str(request_id)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Internal server error"},
+        headers=headers,
     )
 
 
@@ -184,6 +210,8 @@ async def request_context(request: Request, call_next):
         )
         request_id_var.reset(token)
     response.headers["X-Request-ID"] = request_id
+    for name, value in SECURITY_HEADERS.items():
+        response.headers.setdefault(name, value)
     return response
 
 
@@ -200,14 +228,16 @@ async def ready() -> JSONResponse:
         async with async_engine.connect() as connection:
             await connection.execute(text("SELECT 1"))
         checks["postgres"] = "ok"
-    except Exception as exc:  # noqa: BLE001 - readiness must report failures
-        checks["postgres"] = f"error: {exc}"
+    except Exception:
+        logger.exception("Readiness check failed for PostgreSQL")
+        checks["postgres"] = "error"
         ok = False
     try:
         await redis.ping()
         checks["redis"] = "ok"
-    except Exception as exc:  # noqa: BLE001
-        checks["redis"] = f"error: {exc}"
+    except Exception:
+        logger.exception("Readiness check failed for Redis")
+        checks["redis"] = "error"
         ok = False
 
     # RabbitMQ and the scraper are not needed to serve API requests directly,
@@ -218,8 +248,9 @@ async def ready() -> JSONResponse:
         connection = await aio_pika.connect(settings.rabbitmq_url, timeout=2)
         await connection.close()
         checks["rabbitmq"] = "ok"
-    except Exception as exc:  # noqa: BLE001
-        checks["rabbitmq"] = f"error: {exc}"
+    except Exception:
+        logger.exception("Readiness check failed for RabbitMQ")
+        checks["rabbitmq"] = "error"
     try:
         import httpx
 
@@ -227,8 +258,9 @@ async def ready() -> JSONResponse:
             response = await client.get(settings.scraper_url.rstrip("/") + "/health")
             response.raise_for_status()
         checks["scraper"] = "ok"
-    except Exception as exc:  # noqa: BLE001
-        checks["scraper"] = f"error: {exc}"
+    except Exception:
+        logger.exception("Readiness check failed for scraper")
+        checks["scraper"] = "error"
     return JSONResponse(
         status_code=200 if ok else 503, content={"ok": ok, "checks": checks}
     )
