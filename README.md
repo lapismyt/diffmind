@@ -24,6 +24,23 @@ The project is organized as a small microservice system:
 - **Infrastructure** (`deploy`) — Docker Compose with PostgreSQL, Redis, RabbitMQ,
   nginx, Adminer and an optional Prometheus/Grafana observability profile.
 
+## Documentation
+
+Detailed reference documentation lives in [`docs/`](docs/README.md):
+
+- [Architecture](docs/architecture.md) — components, data flows and concurrency model
+- [API reference](docs/api.md) — endpoints, auth, schemas, pagination and status codes
+- [Configuration](docs/configuration.md) — every environment variable and production validation
+- [Database](docs/database.md) — schema, constraints, Alembic migrations and retention
+- [Worker and scheduler](docs/worker.md) — queues, retries, digests, emails, embeddings and locks
+- [Scraper](docs/scraper.md) — `/check` contract, extraction, diff limits and SSRF policy
+- [Telegram bot](docs/telegram-bot.md) — linking, commands and configuration
+- [Frontend](docs/frontend.md) — screens, routes, API client and Playwright E2E tests
+- [Deployment](docs/deployment.md) — Compose stacks, ports, nginx/TLS, backups and upgrades
+- [Development](docs/development.md) — local setup, checks, tests, migrations and CI
+- [Operations](docs/operations.md) — health, metrics, alerts, runbooks and troubleshooting
+- [Security](docs/security.md) — auth/session model, 2FA, rate limits, SSRF and hardening
+
 ## Architecture
 
 ```
@@ -49,8 +66,9 @@ Key design decisions:
 - The scraper is stateless and isolated. It only knows how to turn a URL into text and
   how to diff two texts, which makes it easy to scale or replace.
 - All domain logic and persistence live in Python.
-- RabbitMQ (taskiq + aio-pika) is used as the task broker with three queues: `checks`,
-  `notifications` and `emails`, plus a dead-letter queue for rejected messages.
+- RabbitMQ (taskiq + aio-pika) is used as the task broker with four queues: `checks`,
+  `notifications`, `emails` and `embeddings`, plus a dead-letter queue for rejected
+  messages.
 - Redis provides per-page and per-notification distributed locks so duplicate tasks
   cannot run concurrently. The worker also re-checks the latest snapshot inside the
   database transaction, so stale or duplicate results are never written.
@@ -63,9 +81,12 @@ Key design decisions:
   with a separate message kind. Both email features are disabled by default.
 - Access tokens are short-lived (15 minutes by default). Refresh tokens are opaque,
   stored only as SHA-256 hashes in `refresh_sessions`, delivered in an `httpOnly`,
-  `SameSite=Lax` cookie and rotated on every refresh. Replaying a rotated token revokes
-  the whole session family; password reset and password change revoke all sessions.
-- Redis provides atomic Lua-based rate-limit counters (fail-open if Redis is down) and
+  `SameSite=Lax` cookie and rotated on every refresh. Sessions are grouped into token
+  families: replaying a rotated token outside the short reuse grace window revokes
+  that family (the login's rotations) without logging out other devices, and password
+  reset/change revokes all sessions.
+- Redis provides atomic Lua-based rate-limit counters (fail closed with `503` by
+  default if Redis is down; production requires `RATE_LIMIT_FAIL_CLOSED=true`) and
   per-user page quotas are enforced transactionally in PostgreSQL.
 - Structured JSON logs include a request ID (also returned as `X-Request-ID`) and user
   context where available. Prometheus metrics are exposed by the API, worker and
@@ -159,15 +180,21 @@ Smoke scenario:
 
 | Variable                 | Default                          | Description                                      |
 | ------------------------ | -------------------------------- | ------------------------------------------------ |
-| `JWT_SECRET`             | dev value in compose             | Secret used to sign API access tokens            |
+| `ENVIRONMENT`            | `development`                    | Set `production` to enforce strict startup checks on secrets, cookies and rate limiting |
+| `JWT_SECRET`             | dev value in compose             | Secret used to sign API access tokens; production requires at least 32 non-placeholder characters |
 | `TOTP_ENCRYPTION_KEY`    | dev value in compose             | Fernet key encrypting stored TOTP secrets; keep stable and set a unique value in production |
 | `ACCESS_TOKEN_TTL_MINUTES` | `15`                           | Access JWT lifetime                              |
 | `REFRESH_TOKEN_TTL_DAYS` | `30`                             | Refresh session lifetime                         |
+| `REFRESH_REUSE_GRACE_SECONDS` | `5`                         | Concurrent refresh replay grace window           |
+| `TWO_FACTOR_CHALLENGE_TTL_SECONDS` | `300`                     | Lifetime of the 2FA login challenge token       |
 | `COOKIE_SECURE`          | `false`                          | Set `true` for HTTPS refresh cookies             |
+| `CORS_ORIGINS`           | `http://localhost:8080,http://localhost:5173` | Comma-separated allowed browser origins (set the public HTTPS origin in production) |
+| `API_URL`                | `http://api:8000`                | API base URL used by the Telegram bot            |
 | `PASSWORD_RESET_ENABLED` | `false`                          | Enable password reset emails and tokens          |
 | `PASSWORD_RESET_TTL_MINUTES` | `60`                         | Password reset link lifetime                     |
 | `PASSWORD_RESET_COOLDOWN_SECONDS` | `60`                   | Minimum delay between reset emails               |
 | `RATE_LIMIT_ENABLED`     | `true`                           | Enable Redis-backed rate limits                  |
+| `RATE_LIMIT_FAIL_CLOSED` | `true`                           | Reject rate-limited requests if Redis is down    |
 | `RATE_LIMIT_LOGIN_PER_IP_PER_MINUTE` | `10`                 | Login attempts per IP per minute                 |
 | `RATE_LIMIT_LOGIN_PER_EMAIL_PER_MINUTE` | `5`              | Login attempts per email per minute              |
 | `RATE_LIMIT_REGISTER_PER_IP_PER_HOUR` | `5`                 | Registrations per IP per hour                    |
@@ -175,6 +202,7 @@ Smoke scenario:
 | `RATE_LIMIT_AI_PER_USER_PER_HOUR` | `30`                   | AI summary/Q&A calls per user per hour           |
 | `RATE_LIMIT_CHECKS_PER_USER_PER_MINUTE` | `10`             | Manual page checks per user per minute           |
 | `RATE_LIMIT_PASSWORD_RESET_PER_IP_PER_MINUTE` | `10`       | Password reset submissions per IP per minute     |
+| `RATE_LIMIT_PASSWORD_CHANGE_PER_USER_PER_MINUTE` | `10`   | Password change attempts per authenticated user per minute |
 | `RATE_LIMIT_REFRESH_PER_IP_PER_MINUTE` | `60`             | Token refresh calls per IP per minute            |
 | `RATE_LIMIT_VERIFY_PER_IP_PER_MINUTE` | `10`              | Email verification submissions per IP per minute |
 | `RATE_LIMIT_2FA_PER_IP_PER_MINUTE` | `10`                  | Two-factor login attempts per IP per minute      |
@@ -208,6 +236,8 @@ Smoke scenario:
 | `SCRAPER_ALLOW_PRIVATE_NETWORKS` | `false`                  | Disables SSRF blocking for local smoke tests only |
 | `PAGE_LOCK_TTL_SECONDS`  | `180`                            | TTL of the Redis lock around a page check        |
 | `PAGE_RETRY_BASE_SECONDS`| `60`                             | Base delay for exponential page-check backoff    |
+| `SCHEDULER_INTERVAL_SECONDS` | `5.0`                        | Sleep between scheduler loop iterations          |
+| `SCHEDULER_BATCH_SIZE`   | `50`                             | Max rows claimed per queue/type per scheduler loop |
 | `NOTIFICATION_MAX_ATTEMPTS` | `5`                           | Delivery attempts before a notification is closed |
 | `NOTIFICATION_RETRY_BASE_SECONDS` | `60`                    | Base delay for notification outbox retries       |
 | `RETENTION_ENABLED`      | `true`                           | Run periodic pruning of old changes/snapshots    |
@@ -317,8 +347,9 @@ Login creates a row in `refresh_sessions` and sets an opaque refresh token in an
 `httpOnly`, `SameSite=Lax` cookie (add `Secure` via `COOKIE_SECURE=true` on HTTPS).
 The browser keeps only the short-lived access JWT in memory and calls `/auth/refresh`
 on startup or after a `401`; concurrent refreshes are collapsed into a single request.
-Each refresh rotates the token and revokes the previous one. Presenting a revoked token
-again is treated as theft and revokes every session for that user. Access JWTs carry a
+Each refresh rotates the token and revokes the previous one. Replaying a revoked token
+outside `REFRESH_REUSE_GRACE_SECONDS` is treated as theft and revokes the whole token
+family (that login's rotations) without affecting other devices. Access JWTs carry a
 session ID (`sid`), so logout, password reset and password change immediately invalidate
 existing access tokens.
 
@@ -396,8 +427,9 @@ code is required on every new sign-in.
 Rate limits use an atomic Redis Lua `INCR`/`EXPIRE` counter keyed by IP, email or user
 ID, so concurrent requests cannot bypass the limit. Exceeding a limit returns `429` with
 a `Retry-After` header. Limits are configurable with the `RATE_LIMIT_*` variables above.
-If Redis is unavailable, rate limits fail open (the request is allowed) and the error is
-logged so authentication remains available. Page creation is protected by a
+If Redis is unavailable, rate-limited requests fail closed with `503` by default
+(`RATE_LIMIT_FAIL_CLOSED=true`, also required in production); setting it to `false` is
+only for local debugging. Page creation is protected by a
 transactional per-user row lock and count against `MAX_PAGES_PER_USER`, returning `409`
 when the quota is reached. When running behind nginx, keep `TRUST_PROXY_HEADERS=true` so
 client IPs come from `X-Real-IP`/`X-Forwarded-For`; do not enable it when clients can
@@ -571,6 +603,7 @@ Checks:
 ```bash
 ruff check packages services migrations tests
 ruff format --check packages services migrations tests
+ty check packages services migrations tests
 cd services/scraper && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 cd frontend && npm ci && npm audit --audit-level=high && npm run build
 # Dependency audits (cargo-audit can be installed with `cargo install cargo-audit --locked`)
