@@ -40,12 +40,15 @@ class LLMClient:
         temperature: float = 0.2,
         max_tokens: int = 700,
     ) -> str:
-        if not self.config.configured:
+        base_url = self.config.base_url
+        api_key = self.config.api_key
+        model = self.config.model
+        if not (base_url and api_key and model):
             raise LLMError("LLM is not configured")
 
-        url = self.config.base_url.rstrip("/") + "/chat/completions"  # type: ignore[union-attr]
+        url = base_url.rstrip("/") + "/chat/completions"
         payload = {
-            "model": self.config.model,
+            "model": model,
             "messages": [
                 {"role": "system", "content": system},
                 {"role": "user", "content": user},
@@ -53,7 +56,7 @@ class LLMClient:
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
-        headers = {"Authorization": f"Bearer {self.config.api_key}"}
+        headers = {"Authorization": f"Bearer {api_key}"}
 
         try:
             async with httpx.AsyncClient(
@@ -74,7 +77,7 @@ class LLMClient:
 
         if not isinstance(content, str) or not content.strip():
             raise LLMError("LLM returned an empty response")
-        return content.strip()
+        return str(content).strip()
 
 
 def _truncate(text: str, limit: int) -> str:
@@ -113,9 +116,10 @@ async def answer_question(
 ) -> str:
     """Answer a question using a list of (created_at, diff, summary) tuples."""
     system = (
-        "You are an assistant that answers questions about changes of a tracked web page. "
-        "Use only the supplied change history. If the answer is not in the history, say so. "
-        "Be concise but specific, mention dates when useful. Reply in English."
+        "You are an assistant that answers questions about changes of a tracked web "
+        "page. Use only the supplied change history. If the answer is not in the "
+        "history, say so. Be concise but specific, mention dates when useful. "
+        "Reply in English."
     )
 
     history_parts: list[str] = []

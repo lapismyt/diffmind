@@ -38,7 +38,7 @@ async def create_page(
 ) -> int:
     response = await client.post("/pages", headers=headers, json={"url": url})
     assert response.status_code == 201, response.text
-    return response.json()["id"]
+    return int(response.json()["id"])
 
 
 async def insert_change(
@@ -120,6 +120,7 @@ async def test_embed_change_success_retry_and_reset(fake_services):
     fake_services["embedding_fail"] = False
     async with async_session_maker() as session, session.begin():
         retried = await session.get(Change, failing_id)
+        assert retried is not None
         retried.embedding_attempts = 0
         retried.embedding_next_attempt_at = datetime.now(UTC) - timedelta(minutes=1)
     await tasks.embed_change.original_func(failing_id)
@@ -129,6 +130,54 @@ async def test_embed_change_success_retry_and_reset(fake_services):
     assert failing.embedding_attempts == 0
     assert failing.embedding_error is None
     assert failing.embedding_next_attempt_at is None
+
+
+@pytest.mark.asyncio
+async def test_summary_refresh_reembeds_change(fake_services, monkeypatch):
+    client = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    )
+    async with client:
+        headers = await register(client, "summary-embedding@example.com")
+        page_id = await create_page(
+            client, headers, "https://example.com/summary-embedding"
+        )
+        change_id = await insert_change(page_id, "Price: 42")
+        await tasks.embed_change.original_func(change_id)
+        async with async_session_maker() as session:
+            old_embedding = await session.get(ChangeEmbedding, change_id)
+            assert old_embedding is not None
+            old_hash = old_embedding.content_hash
+
+        summarized = await client.post(
+            f"/changes/{change_id}/summarize", headers=headers
+        )
+        assert summarized.status_code == 200, summarized.text
+        change = await get_change(change_id)
+        assert change.summary == "Fake summary."
+        assert change.embedding_next_attempt_at is not None
+
+        class FakeEmbeddingTask:
+            def __init__(self) -> None:
+                self.ids: list[int] = []
+
+            async def kiq(self, *, change_id: int) -> None:
+                self.ids.append(change_id)
+
+        fake_task = FakeEmbeddingTask()
+        monkeypatch.setattr(scheduler_module, "embed_change", fake_task)
+        assert await scheduler_module.dispatch_pending_embeddings() == 1
+        assert fake_task.ids == [change_id]
+
+        calls_before = len(fake_services["embedding_calls"])
+        await tasks.embed_change.original_func(change_id)
+        assert len(fake_services["embedding_calls"]) == calls_before + 1
+        async with async_session_maker() as session:
+            new_embedding = await session.get(ChangeEmbedding, change_id)
+            assert new_embedding is not None
+            assert new_embedding.content_hash != old_hash
+        refreshed = await get_change(change_id)
+        assert refreshed.embedding_next_attempt_at is None
 
 
 @pytest.mark.asyncio

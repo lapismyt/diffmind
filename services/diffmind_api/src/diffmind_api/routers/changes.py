@@ -2,7 +2,7 @@ import base64
 import binascii
 import json
 import time
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated
 
 from diffmind_core.db import Change, TrackedPage
@@ -47,19 +47,19 @@ def _decode_change_cursor(value: str, page_id: int) -> tuple[datetime, int]:
         raw = base64.b64decode(padded, altchars=b"-_", validate=True)
         payload = json.loads(raw.decode())
         if not isinstance(payload, dict):
-            raise TypeError("Cursor is not an object")
+            raise TypeError("Cursor is not an object")  # noqa: TRY301
         cursor_page_id = payload.get("page_id")
         cursor_change_id = payload.get("id")
         cursor_created_at = payload.get("created_at")
         if type(cursor_page_id) is not int or cursor_page_id != page_id:
-            raise ValueError("Cursor belongs to another page")
+            raise ValueError("Cursor belongs to another page")  # noqa: TRY301
         if type(cursor_change_id) is not int or cursor_change_id <= 0:
-            raise ValueError("Invalid change id")
+            raise ValueError("Invalid change id")  # noqa: TRY301
         if not isinstance(cursor_created_at, str):
-            raise TypeError("Invalid creation time")
+            raise TypeError("Invalid creation time")  # noqa: TRY301
         created_at = datetime.fromisoformat(cursor_created_at)
         if created_at.tzinfo is None:
-            raise ValueError("Cursor time must include a timezone")
+            raise ValueError("Cursor time must include a timezone")  # noqa: TRY301
     except (ValueError, TypeError, KeyError, UnicodeDecodeError, binascii.Error) as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -162,9 +162,14 @@ async def summarize_change_endpoint(
             detail="AI features are not configured",
         )
     started = time.perf_counter()
+    page_title = page.title
+    page_url = page.url
+    diff = change.diff
+    # Do not hold a database transaction/connection during the external LLM call.
+    await db_session.commit()
     try:
         summary = await summarize_change(
-            client, page_title=page.title, url=page.url, diff=change.diff
+            client, page_title=page_title, url=page_url, diff=diff
         )
     except LLMError as exc:
         LLM_REQUESTS.labels(operation="summary", status="error").inc()
@@ -176,6 +181,10 @@ async def summarize_change_endpoint(
     LLM_REQUESTS.labels(operation="summary", status="ok").inc()
 
     change.summary = summary
+    # Refreshing the summary makes the stored semantic embedding stale.
+    change.embedding_attempts = 0
+    change.embedding_error = None
+    change.embedding_next_attempt_at = datetime.now(UTC)
     await db_session.flush()
     await db_session.refresh(change)
     await db_session.commit()

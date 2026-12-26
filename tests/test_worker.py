@@ -3,6 +3,8 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from email import policy
 from email.parser import BytesParser
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from aiogram.exceptions import TelegramForbiddenError
@@ -60,6 +62,43 @@ async def get_changes(page_id: int) -> list[Change]:
 
 async def run_check(page_id: int) -> None:
     await tasks.check_page.original_func(page_id)
+
+
+@pytest.mark.asyncio
+async def test_scheduler_claims_due_page_with_short_lease(monkeypatch):
+    page_id, _ = await create_page()
+    published: list[int] = []
+
+    async def fake_kiq(*, page_id: int) -> None:
+        published.append(page_id)
+
+    monkeypatch.setattr(scheduler_module, "check_page", SimpleNamespace(kiq=fake_kiq))
+    before = datetime.now(UTC)
+    dispatched = await scheduler_module.dispatch_due_pages()
+    assert dispatched == 1
+    assert published == [page_id]
+    page = await get_page(page_id)
+    lease = page.next_check_at - before
+    expected = worker_settings.page_lock_ttl_seconds
+    assert timedelta(seconds=expected - 5) <= lease <= timedelta(seconds=expected + 5)
+    assert lease < timedelta(seconds=page.interval_seconds)
+
+
+@pytest.mark.asyncio
+async def test_scheduler_publish_failure_keeps_due_page_retryable(monkeypatch):
+    page_id, _ = await create_page()
+
+    async def broken_kiq(*, page_id: int) -> None:
+        raise RuntimeError("broker unavailable")
+
+    monkeypatch.setattr(scheduler_module, "check_page", SimpleNamespace(kiq=broken_kiq))
+    before = datetime.now(UTC)
+    with pytest.raises(RuntimeError, match="broker unavailable"):
+        await scheduler_module.dispatch_due_pages()
+    page = await get_page(page_id)
+    assert page.next_check_at - before <= timedelta(
+        seconds=worker_settings.page_lock_ttl_seconds + 5
+    )
 
 
 @pytest.mark.asyncio
@@ -234,7 +273,7 @@ async def test_notification_retries_and_success(fake_services, monkeypatch):
         delay = failed.notification_next_attempt_at - datetime.now(UTC)
         assert timedelta(seconds=50) <= delay <= timedelta(seconds=70)
 
-    sent: list[dict] = []
+    sent: list[dict[str, Any]] = []
 
     class WorkingBot:
         def __init__(self, token: str) -> None:
@@ -283,7 +322,10 @@ async def test_telegram_forbidden_unlinks_user_and_stops_retries(
             self.session = FakeSession()
 
         async def send_message(self, **kwargs):
-            raise TelegramForbiddenError(None, "Forbidden: bot was blocked by the user")
+            raise TelegramForbiddenError(
+                None,  # ty: ignore[invalid-argument-type]
+                "Forbidden: bot was blocked by the user",
+            )
 
     monkeypatch.setattr(tasks, "Bot", ForbiddenBot)
     await tasks.send_notification.original_func(change.id)

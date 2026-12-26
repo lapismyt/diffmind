@@ -12,11 +12,12 @@ from diffmind_core.db import (
     User,
 )
 from diffmind_core.logging import configure_logging
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 
 from diffmind_worker import metrics
 from diffmind_worker.broker import broker
-from diffmind_worker.db import async_session_maker
+from diffmind_worker.db import async_engine, async_session_maker
+from diffmind_worker.lock import close_redis as close_worker_redis
 from diffmind_worker.notification_policy import (
     digest_due_period,
     quiet_hours_defer_until,
@@ -38,6 +39,9 @@ logger = logging.getLogger(__name__)
 async def dispatch_due_pages() -> int:
     now = datetime.now(UTC)
     page_ids: list[int] = []
+    # Short claim lease: the worker replaces it with now + interval after a
+    # successful check, while a failed publish or crashed scheduler retries soon.
+    claim_until = now + timedelta(seconds=settings.page_lock_ttl_seconds)
     async with async_session_maker() as session, session.begin():
         result = await session.execute(
             select(TrackedPage)
@@ -50,7 +54,7 @@ async def dispatch_due_pages() -> int:
             .with_for_update(skip_locked=True)
         )
         for page in result.scalars().all():
-            page.next_check_at = now + timedelta(seconds=page.interval_seconds)
+            page.next_check_at = claim_until
             page_ids.append(page.id)
 
     for page_id in page_ids:
@@ -273,6 +277,10 @@ async def dispatch_pending_embeddings() -> int:
                 or_(
                     ChangeEmbedding.change_id.is_(None),
                     ChangeEmbedding.model != model,
+                    and_(
+                        Change.embedding_next_attempt_at.is_not(None),
+                        Change.embedding_next_attempt_at <= now,
+                    ),
                 ),
                 Change.embedding_attempts < settings.embedding_max_attempts,
                 or_(
@@ -337,6 +345,10 @@ async def update_backlog_gauges() -> None:
                     or_(
                         ChangeEmbedding.change_id.is_(None),
                         ChangeEmbedding.model != (settings.embedding_model or ""),
+                        and_(
+                            Change.embedding_next_attempt_at.is_not(None),
+                            Change.embedding_next_attempt_at <= now,
+                        ),
                     ),
                     Change.embedding_attempts < settings.embedding_max_attempts,
                 )
@@ -390,6 +402,8 @@ async def run_scheduler() -> None:
             await asyncio.sleep(settings.scheduler_interval_seconds)
     finally:
         await broker.shutdown()
+        await close_worker_redis()
+        await async_engine.dispose()
 
 
 def main() -> None:

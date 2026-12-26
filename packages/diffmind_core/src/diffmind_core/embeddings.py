@@ -31,14 +31,17 @@ class EmbeddingClient:
         return self.config.configured
 
     async def embed(self, texts: list[str]) -> list[list[float]]:
-        if not self.config.configured:
+        base_url = self.config.base_url
+        api_key = self.config.api_key
+        model = self.config.model
+        if not (base_url and api_key and model):
             raise EmbeddingError("Embeddings are not configured")
         if not texts:
             return []
 
-        url = self.config.base_url.rstrip("/") + "/embeddings"  # type: ignore[union-attr]
-        payload = {"model": self.config.model, "input": texts}
-        headers = {"Authorization": f"Bearer {self.config.api_key}"}
+        url = base_url.rstrip("/") + "/embeddings"
+        payload = {"model": model, "input": texts}
+        headers = {"Authorization": f"Bearer {api_key}"}
 
         try:
             async with httpx.AsyncClient(

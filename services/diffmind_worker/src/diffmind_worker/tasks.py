@@ -352,6 +352,10 @@ async def _summarize_change(change_id: int) -> None:
         change = result.scalar_one_or_none()
         if change is not None:
             change.summary = summary
+            # The embedding is built from summary + diff, so mark it for refresh.
+            change.embedding_attempts = 0
+            change.embedding_error = None
+            change.embedding_next_attempt_at = datetime.now(UTC)
 
 
 def _truncate(text: str, limit: int) -> str:
@@ -460,8 +464,10 @@ async def embed_change(change_id: int) -> None:
         return
     model = client.config.model or ""
 
-    async with async_session_maker() as session:
-        result = await session.execute(select(Change).where(Change.id == change_id))
+    async with async_session_maker() as session, session.begin():
+        result = await session.execute(
+            select(Change).where(Change.id == change_id).with_for_update()
+        )
         change = result.scalar_one_or_none()
         if change is None:
             return
@@ -479,6 +485,9 @@ async def embed_change(change_id: int) -> None:
             and existing.model == model
             and existing.content_hash == content_hash
         ):
+            change.embedding_attempts = 0
+            change.embedding_error = None
+            change.embedding_next_attempt_at = None
             return
 
     started = time.perf_counter()
@@ -709,7 +718,6 @@ async def _mark_digest_empty(digest_id: int) -> None:
 
 async def _mark_digest_sent(digest_id: int, change_ids: list[int]) -> None:
     now = datetime.now(UTC)
-    sent = False
     async with async_session_maker() as session, session.begin():
         digest = await session.get(NotificationDigest, digest_id, with_for_update=True)
         if digest is None or digest.status != "pending":
@@ -731,9 +739,7 @@ async def _mark_digest_sent(digest_id: int, change_ids: list[int]) -> None:
         digest.sent_at = now
         digest.next_attempt_at = None
         digest.last_error = None
-        sent = True
-    if sent:
-        metrics.DIGESTS.labels(status="sent").inc()
+    metrics.DIGESTS.labels(status="sent").inc()
 
 
 async def _mark_digest_failed(digest_id: int, error: str, fatal: bool = False) -> None:
@@ -818,7 +824,7 @@ async def send_digest(digest_id: int) -> None:
         messages = _digest_messages(
             kind=kind,
             period_date=period_date,
-            rows=rows,
+            rows=[tuple(row) for row in rows],
             timezone=timezone,
         )
         bot = Bot(token=settings.telegram_bot_token)
@@ -885,7 +891,10 @@ def _build_email(
 def _verification_email(
     *, recipient: str, token: str, expires_at: str | None, timezone: str | None = None
 ) -> MIMEMessage:
-    verify_url = f"{settings.frontend_url.rstrip('/')}/verify-email?token={quote(token, safe='')}"
+    verify_url = (
+        f"{settings.frontend_url.rstrip('/')}/verify-email"
+        f"?token={quote(token, safe='')}"
+    )
     formatted_expiry = _format_expires_at(expires_at, timezone)
     expiry_note = (
         f"This link expires on {formatted_expiry}." if formatted_expiry else ""
@@ -905,7 +914,10 @@ def _verification_email(
 def _password_reset_email(
     *, recipient: str, token: str, expires_at: str | None, timezone: str | None = None
 ) -> MIMEMessage:
-    reset_url = f"{settings.frontend_url.rstrip('/')}/reset-password?token={quote(token, safe='')}"
+    reset_url = (
+        f"{settings.frontend_url.rstrip('/')}/reset-password"
+        f"?token={quote(token, safe='')}"
+    )
     formatted_expiry = _format_expires_at(expires_at, timezone)
     expiry_note = (
         f"This link expires on {formatted_expiry}." if formatted_expiry else ""

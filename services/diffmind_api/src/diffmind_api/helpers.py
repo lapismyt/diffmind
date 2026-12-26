@@ -116,7 +116,7 @@ async def last_change_map(
         .where(Change.page_id.in_(page_ids))
         .group_by(Change.page_id)
     )
-    return {page_id: changed_at for page_id, changed_at in result.all()}
+    return dict(result.all())
 
 
 async def tags_by_page(
@@ -187,7 +187,7 @@ async def folders_by_page(
 
 
 async def _semantic_changes(
-    db_session: AsyncSession, page: TrackedPage, question: str
+    db_session: AsyncSession, page_id: int, question: str
 ) -> list[Change]:
     client = get_embedding_client()
     if not client.configured:
@@ -197,7 +197,7 @@ async def _semantic_changes(
         vectors = await client.embed([question])
     except EmbeddingError as exc:
         LLM_REQUESTS.labels(operation="embedding", status="error").inc()
-        logger.warning("Falling back to recent changes for page %s: %s", page.id, exc)
+        logger.warning("Falling back to recent changes for page %s: %s", page_id, exc)
         return []
     finally:
         LLM_DURATION.labels(operation="embedding").observe(
@@ -208,7 +208,7 @@ async def _semantic_changes(
         select(Change)
         .join(ChangeEmbedding, ChangeEmbedding.change_id == Change.id)
         .where(
-            Change.page_id == page.id,
+            Change.page_id == page_id,
             ChangeEmbedding.model == (client.config.model or ""),
         )
         .order_by(ChangeEmbedding.embedding.cosine_distance(vectors[0]))
@@ -232,6 +232,9 @@ async def _recent_changes(
 async def ask_page_question(
     db_session: AsyncSession, page: TrackedPage, question: str
 ) -> str:
+    page_id = page.id
+    page_title = page.display_name or page.title
+    page_url = page.url
     client = get_llm_client()
     if not client.configured:
         raise HTTPException(
@@ -239,9 +242,11 @@ async def ask_page_question(
             detail="AI features are not configured",
         )
 
-    semantic = await _semantic_changes(db_session, page, question)
+    # Release the connection opened by the ownership lookup before external calls.
+    await db_session.commit()
+    semantic = await _semantic_changes(db_session, page_id, question)
     if semantic:
-        recent = await _recent_changes(db_session, page.id, MAX_RECENT_CHANGES)
+        recent = await _recent_changes(db_session, page_id, MAX_RECENT_CHANGES)
         merged = {change.id: change for change in [*semantic, *recent]}
         changes = sorted(
             merged.values(),
@@ -249,18 +254,20 @@ async def ask_page_question(
             reverse=True,
         )[:MAX_CHANGES_FOR_QA]
     else:
-        changes = await _recent_changes(db_session, page.id, MAX_CHANGES_FOR_QA)
+        changes = await _recent_changes(db_session, page_id, MAX_CHANGES_FOR_QA)
     history = [
         (change.created_at.isoformat(), change.diff, change.summary)
         for change in changes
     ]
+    # No database transaction may stay open while waiting for the LLM provider.
+    await db_session.commit()
 
     started = time.perf_counter()
     try:
         answer = await answer_question(
             client,
-            page_title=page.display_name or page.title,
-            url=page.url,
+            page_title=page_title,
+            url=page_url,
             changes=history,
             question=question,
         )
