@@ -1,6 +1,7 @@
 import base64
 import json
 from datetime import UTC, datetime, timedelta
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -103,7 +104,7 @@ async def test_change_history_paginates_without_duplicates_or_gaps(client):
     page_sizes: list[int] = []
     cursor: str | None = None
     for _ in range(10):
-        params: dict = {"limit": 3}
+        params: dict[str, Any] = {"limit": 3}
         if cursor:
             params["before"] = cursor
         response = await client.get(
@@ -113,7 +114,7 @@ async def test_change_history_paginates_without_duplicates_or_gaps(client):
         payload = response.json()
         page_sizes.append(len(payload["items"]))
         collected.extend(item["id"] for item in payload["items"])
-        cursor = payload["next_cursor"]
+        cursor = cast("str | None", payload["next_cursor"])
         if cursor is None:
             break
     else:
@@ -136,7 +137,7 @@ async def test_change_history_uses_id_as_tie_breaker(client):
     collected: list[int] = []
     cursor: str | None = None
     while True:
-        params: dict = {"limit": 2}
+        params: dict[str, Any] = {"limit": 2}
         if cursor:
             params["before"] = cursor
         response = await client.get(
@@ -145,7 +146,7 @@ async def test_change_history_uses_id_as_tie_breaker(client):
         assert response.status_code == 200, response.text
         payload = response.json()
         collected.extend(item["id"] for item in payload["items"])
-        cursor = payload["next_cursor"]
+        cursor = cast("str | None", payload["next_cursor"])
         if cursor is None:
             break
 

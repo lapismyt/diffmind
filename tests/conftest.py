@@ -29,8 +29,8 @@ from sqlalchemy import text
 @pytest.fixture(autouse=True)
 async def clean_state():
     statement = text(
-        "TRUNCATE TABLE users, folders, tracked_pages, snapshots, changes, email_messages, "
-        "notification_digests, tags, page_tags, refresh_sessions, "
+        "TRUNCATE TABLE users, folders, tracked_pages, snapshots, changes, "
+        "email_messages, notification_digests, tags, page_tags, refresh_sessions, "
         "recovery_codes, change_embeddings RESTART IDENTITY CASCADE"
     )
     async with async_engine.begin() as connection:
@@ -57,7 +57,7 @@ def fake_services(monkeypatch):
     }
 
     class Handler(BaseHTTPRequestHandler):
-        def log_message(self, format: str, *args: Any) -> None:
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             return
 
         def _read_json(self) -> dict[str, Any]:

@@ -1,6 +1,6 @@
 import logging
 import secrets
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from redis.asyncio import Redis
@@ -21,7 +21,7 @@ return 0
 
 
 @asynccontextmanager
-async def redis_lock(key: str, ttl_seconds: int) -> AsyncIterator[bool]:
+async def redis_lock(key: str, ttl_seconds: int) -> AsyncGenerator[bool]:
     """Acquire a Redis lock, failing open if Redis is unavailable."""
     token = secrets.token_urlsafe(24)
     acquired = False

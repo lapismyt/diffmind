@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import httpx
 import pytest
@@ -42,7 +43,7 @@ async def create_tag(
     headers: dict[str, str],
     name: str,
     color: str = "blue",
-) -> dict:
+) -> dict[str, Any]:
     response = await client.post(
         "/tags", headers=headers, json={"name": name, "color": color}
     )
@@ -56,7 +57,7 @@ async def create_page(
     url: str,
     tag_ids: list[int] | None = None,
 ) -> httpx.Response:
-    payload: dict = {"url": url}
+    payload: dict[str, Any] = {"url": url}
     if tag_ids is not None:
         payload["tag_ids"] = tag_ids
     return await client.post("/pages", headers=headers, json=payload)

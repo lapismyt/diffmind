@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from typing import Any
 
 from diffmind_core.db import EmailMessage
 from sqlalchemy import select, update
@@ -28,7 +29,7 @@ async def queue_email(
     user_id: int,
     recipient: str,
     kind: str,
-    payload: dict,
+    payload: dict[str, Any],
     now: datetime | None = None,
 ) -> None:
     """Upsert a pending outbox email for a user and kind."""

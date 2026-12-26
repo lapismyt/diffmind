@@ -112,7 +112,7 @@ RETENTION_DELETED = Counter(
 class _MetricsHandler(BaseHTTPRequestHandler):
     token: str | None = None
 
-    def log_message(self, format: str, *args) -> None:
+    def log_message(self, format: str, *args) -> None:  # noqa: A002, ARG002
         return
 
     def _authorized(self) -> bool:
@@ -144,7 +144,7 @@ class _MetricsHandler(BaseHTTPRequestHandler):
 
 def start_metrics_server(port: int, token: str | None = None) -> ThreadingHTTPServer:
     handler = type("MetricsHandler", (_MetricsHandler,), {"token": token})
-    server = ThreadingHTTPServer(("0.0.0.0", port), handler)
+    server = ThreadingHTTPServer(("0.0.0.0", port), handler)  # noqa: S104
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     return server

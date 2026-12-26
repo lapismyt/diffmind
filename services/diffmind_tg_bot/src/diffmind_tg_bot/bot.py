@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import html
 import logging
 
@@ -323,10 +324,8 @@ async def cmd_ask(message: Message, command: CommandObject) -> None:
         return
     if response.status_code != 200:
         detail = "Could not get an answer right now."
-        try:
+        with contextlib.suppress(ValueError):
             detail = response.json().get("detail", detail)
-        except ValueError:
-            pass
         await message.answer(html.escape(str(detail)))
         return
 
@@ -337,7 +336,8 @@ async def cmd_ask(message: Message, command: CommandObject) -> None:
 async def run_bot() -> None:
     if not settings.telegram_bot_token:
         logger.error(
-            "TELEGRAM_BOT_TOKEN is not configured; bot is idle until restarted with a token"
+            "TELEGRAM_BOT_TOKEN is not configured; bot is idle until restarted "
+            "with a token"
         )
         await asyncio.Event().wait()
         return

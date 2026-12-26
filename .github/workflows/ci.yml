@@ -55,6 +55,8 @@ jobs:
         run: |
           uv run ruff check packages services migrations tests
           uv run ruff format --check packages services migrations tests
+      - name: ty type check
+        run: uv run ty check packages services migrations tests
       - name: Python dependency audit
         run: |
           uv export --frozen --no-emit-workspace -o /tmp/diffmind-requirements.txt

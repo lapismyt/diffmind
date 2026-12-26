@@ -1,5 +1,6 @@
 from datetime import UTC, datetime, time, timedelta
 from types import SimpleNamespace
+from typing import Any
 
 import httpx
 import pytest
@@ -246,7 +247,7 @@ async def test_quiet_hours_defer_notification_without_burning_attempts(monkeypat
     )
     monkeypatch.setattr(worker_settings, "telegram_bot_token", "123456:fake-token")
 
-    calls: list[dict] = []
+    calls: list[dict[str, Any]] = []
 
     class RecordingBot:
         def __init__(self, token: str) -> None:
@@ -392,7 +393,7 @@ async def test_scheduler_creates_empty_digest_without_queueing(monkeypatch):
     )
     async with async_session_maker() as session, session.begin():
         await session.execute(
-            Change.__table__.update()
+            Change.__table__.update()  # ty: ignore[missing-attribute]
             .where(Change.page_id > 0)
             .values(notified_at=datetime.now(UTC))
         )
@@ -514,7 +515,7 @@ async def test_send_digest_marks_changes_notified_and_retries_failures(
         assert change is not None
         assert change.notified_at is None
 
-    sent: list[dict] = []
+    sent: list[dict[str, Any]] = []
 
     class WorkingBot:
         def __init__(self, token: str) -> None:
@@ -577,7 +578,8 @@ async def test_send_digest_unlinks_on_forbidden(monkeypatch):
 
         async def send_message(self, **kwargs):
             raise tasks.TelegramForbiddenError(
-                None, "Forbidden: bot was blocked by the user"
+                None,  # ty: ignore[invalid-argument-type]
+                "Forbidden: bot was blocked by the user",
             )
 
     monkeypatch.setattr(tasks, "Bot", ForbiddenBot)
@@ -615,7 +617,7 @@ def test_digest_messages_split_long_digests_without_cutting_html():
     messages = tasks._digest_messages(
         kind="daily",
         period_date=base.date(),
-        rows=rows,
+        rows=rows,  # ty: ignore[invalid-argument-type]
         timezone="UTC",
     )
     assert len(messages) > 1

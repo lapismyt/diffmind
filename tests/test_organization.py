@@ -1,3 +1,5 @@
+from typing import Any
+
 import httpx
 import pytest
 from diffmind_api.main import app
@@ -28,8 +30,8 @@ async def create_page(
     client: httpx.AsyncClient,
     headers: dict[str, str],
     url: str,
-    **extra,
-) -> dict:
+    **extra: Any,
+) -> dict[str, Any]:
     response = await client.post("/pages", headers=headers, json={"url": url, **extra})
     assert response.status_code == 201, response.text
     return response.json()

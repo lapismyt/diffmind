@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from typing import cast
 
 import httpx
 import pyotp
@@ -70,7 +71,7 @@ async def setup_and_enable(
         json={"code": code_at(secret, -1)},
     )
     assert enabled.status_code == 200, enabled.text
-    return secret, enabled.json()["recovery_codes"]
+    return cast(str, secret), cast(list[str], enabled.json()["recovery_codes"])
 
 
 @pytest.mark.asyncio

@@ -1,5 +1,6 @@
 import logging
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from sqlalchemy import text
 
@@ -63,7 +64,7 @@ _DELETE_ORPHAN_SNAPSHOTS = text(
 )
 
 
-async def _delete_in_batches(statement, params: dict, kind: str) -> int:
+async def _delete_in_batches(statement: Any, params: dict[str, Any], kind: str) -> int:
     batch = max(1, settings.retention_batch_size)
     total = 0
     async with async_session_maker() as session:

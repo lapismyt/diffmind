@@ -22,7 +22,7 @@ async def ensure_password_not_breached(password: str) -> None:
     if not settings.password_breach_check_enabled or not password:
         return
 
-    digest = hashlib.sha1(password.encode("utf-8")).hexdigest().upper()
+    digest = hashlib.sha1(password.encode("utf-8")).hexdigest().upper()  # noqa: S324
     prefix, suffix = digest[:5], digest[5:]
     try:
         async with httpx.AsyncClient(

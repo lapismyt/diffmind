@@ -9,8 +9,9 @@ from diffmind_worker.broker import broker
 
 
 def main() -> None:
-    print(
-        "Run the worker with: taskiq worker diffmind_worker.broker:broker diffmind_worker.tasks"
+    print(  # noqa: T201
+        "Run the worker with: taskiq worker diffmind_worker.broker:broker "
+        "diffmind_worker.tasks"
     )
 
 
