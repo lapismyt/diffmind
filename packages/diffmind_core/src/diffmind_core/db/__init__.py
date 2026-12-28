@@ -1,6 +1,7 @@
 from diffmind_core.db.base import Base, metadata
 from diffmind_core.db.mixins import TimestampMixin
 from diffmind_core.db.models import (
+    AuditEvent,
     Change,
     ChangeEmbedding,
     EmailMessage,
@@ -12,10 +13,13 @@ from diffmind_core.db.models import (
     Snapshot,
     Tag,
     TrackedPage,
+    TrustedDevice,
     User,
+    WebAuthnCredential,
 )
 
 __all__ = [
+    "AuditEvent",
     "Base",
     "Change",
     "ChangeEmbedding",
@@ -29,6 +33,8 @@ __all__ = [
     "Tag",
     "TimestampMixin",
     "TrackedPage",
+    "TrustedDevice",
     "User",
+    "WebAuthnCredential",
     "metadata",
 ]

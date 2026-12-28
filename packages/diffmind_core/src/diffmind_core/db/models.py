@@ -25,6 +25,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from diffmind_core.db.base import Base
 from diffmind_core.db.mixins import TimestampMixin
+from diffmind_core.embeddings import EMBEDDING_DIMENSIONS
 
 
 class User(TimestampMixin, Base):
@@ -78,6 +79,11 @@ class User(TimestampMixin, Base):
         DateTime(timezone=True), nullable=True
     )
     totp_last_used_step: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    email_notifications_enabled: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
+    webhook_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    webhook_secret: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
     __table_args__ = (
         Index("uq_users_email_lower", func.lower(email), unique=True),
@@ -175,6 +181,14 @@ class TrackedPage(TimestampMixin, Base):
     ignore_patterns: Mapped[list[str]] = mapped_column(
         JSONB, default=list, server_default="[]", nullable=False
     )
+    wait_for_selector: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    wait_after_load_ms: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    scroll_page: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
+    alert_condition: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     interval_seconds: Mapped[int] = mapped_column(
         Integer, default=3600, server_default="3600"
     )
@@ -202,6 +216,10 @@ class TrackedPage(TimestampMixin, Base):
     __table_args__ = (
         Index("ix_tracked_pages_due", "is_active", "next_check_at"),
         Index("ix_tracked_pages_user_folder", "user_id", "folder_id"),
+        CheckConstraint(
+            "wait_after_load_ms BETWEEN 0 AND 15000",
+            name="ck_tracked_pages_wait_after_load_ms",
+        ),
     )
 
 
@@ -427,9 +445,85 @@ class ChangeEmbedding(Base):
     change_id: Mapped[int] = mapped_column(
         ForeignKey("changes.id", ondelete="CASCADE"), primary_key=True
     )
-    embedding: Mapped[list[float]] = mapped_column(Vector(), nullable=False)
+    embedding: Mapped[list[float]] = mapped_column(
+        Vector(EMBEDDING_DIMENSIONS), nullable=False
+    )
     model: Mapped[str] = mapped_column(String(128), nullable=False)
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        Index(
+            "ix_change_embeddings_embedding_hnsw",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
+    )
+
+
+class TrustedDevice(TimestampMixin, Base):
+    __tablename__ = "trusted_devices"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    user_agent: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    last_used_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    __table_args__ = (
+        Index("ix_trusted_devices_user_expires", "user_id", "expires_at"),
+    )
+
+
+class AuditEvent(Base):
+    __tablename__ = "audit_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    event: Mapped[str] = mapped_column(String(64), nullable=False)
+    ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    user_agent: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    details: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, default=dict, server_default="{}", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (Index("ix_audit_events_user_created", "user_id", "created_at"),)
+
+
+class WebAuthnCredential(TimestampMixin, Base):
+    __tablename__ = "webauthn_credentials"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    credential_id: Mapped[str] = mapped_column(
+        String(1024), unique=True, nullable=False
+    )
+    public_key_pem: Mapped[str] = mapped_column(Text, nullable=False)
+    algorithm: Mapped[str] = mapped_column(String(16), nullable=False)
+    sign_count: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(64), nullable=False)
+    aaguid: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    transports: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    last_used_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )
