@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import httpx
 
 MAX_EMBEDDING_INPUT_CHARS = 8000
+EMBEDDING_DIMENSIONS = 1536
 
 
 class EmbeddingError(RuntimeError):
@@ -71,6 +72,11 @@ class EmbeddingClient:
         dimensions = {len(vector) for vector in vectors}
         if len(dimensions) != 1 or 0 in dimensions:
             raise EmbeddingError("Embedding provider returned inconsistent dimensions")
+        if dimensions != {EMBEDDING_DIMENSIONS}:
+            raise EmbeddingError(
+                f"Embedding provider returned {dimensions.pop()} dimensions; "
+                f"DiffMind expects {EMBEDDING_DIMENSIONS}"
+            )
         return vectors
 
 

@@ -12,7 +12,8 @@ from diffmind_core.db import (
     User,
 )
 from diffmind_core.logging import configure_logging
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, or_, select, text
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from diffmind_worker import metrics
 from diffmind_worker.broker import broker
@@ -34,6 +35,24 @@ from diffmind_worker.tasks import (
 )
 
 logger = logging.getLogger(__name__)
+
+SCHEDULER_ADVISORY_LOCK_KEY = 727_001_001
+
+
+async def try_acquire_scheduler_lock(connection: AsyncConnection) -> bool:
+    """Acquire the session-level advisory lock that allows one active scheduler."""
+    result = await connection.execute(
+        text("SELECT pg_try_advisory_lock(:key)"),
+        {"key": SCHEDULER_ADVISORY_LOCK_KEY},
+    )
+    return bool(result.scalar_one())
+
+
+async def release_scheduler_lock(connection: AsyncConnection) -> None:
+    await connection.execute(
+        text("SELECT pg_advisory_unlock(:key)"),
+        {"key": SCHEDULER_ADVISORY_LOCK_KEY},
+    )
 
 
 async def dispatch_due_pages() -> int:
@@ -105,7 +124,13 @@ async def _create_due_digest(user_id: int, now: datetime) -> None:
             select(User).where(User.id == user_id).with_for_update()
         )
         user = result.scalar_one_or_none()
-        if user is None or user.tg_id is None:
+        if user is None:
+            return
+        if (
+            user.tg_id is None
+            and not user.email_notifications_enabled
+            and not user.webhook_url
+        ):
             return
         due = digest_due_period(
             now=now,
@@ -196,7 +221,11 @@ async def dispatch_pending_digests() -> int:
             select(User.id)
             .where(
                 User.notification_mode.in_(("daily_digest", "weekly_digest")),
-                User.tg_id.is_not(None),
+                or_(
+                    User.tg_id.is_not(None),
+                    User.email_notifications_enabled.is_(True),
+                    User.webhook_url.is_not(None),
+                ),
             )
             .order_by(User.id)
         )
@@ -364,6 +393,11 @@ async def update_backlog_gauges() -> None:
 
 
 async def run_scheduler() -> None:
+    lock_connection = await async_engine.connect()
+    while not await try_acquire_scheduler_lock(lock_connection):
+        logger.info("Another scheduler instance holds the advisory lock; waiting")
+        await asyncio.sleep(settings.scheduler_interval_seconds)
+    logger.info("Acquired scheduler advisory lock")
     await broker.startup()
     logger.info("Scheduler started, interval=%ss", settings.scheduler_interval_seconds)
     last_retention: float | None = None
@@ -402,6 +436,10 @@ async def run_scheduler() -> None:
             await asyncio.sleep(settings.scheduler_interval_seconds)
     finally:
         await broker.shutdown()
+        try:
+            await release_scheduler_lock(lock_connection)
+        finally:
+            await lock_connection.close()
         await close_worker_redis()
         await async_engine.dispose()
 

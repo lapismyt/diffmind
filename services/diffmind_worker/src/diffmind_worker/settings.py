@@ -13,6 +13,9 @@ class Settings(BaseSettings):
     metrics_token: str | None = None
     worker_metrics_port: int = 9100
     scheduler_metrics_port: int = 9101
+    otel_traces_enabled: bool = False
+    otel_exporter_otlp_endpoint: str = ""
+    otel_service_name: str = "diffmind-worker"
 
     retention_enabled: bool = True
     retention_days: int = 180
@@ -21,6 +24,7 @@ class Settings(BaseSettings):
     retention_batch_size: int = 1000
 
     scraper_url: str = "http://scraper:8001"
+    totp_encryption_key: str = "ZGlmZm1pbmQtZGV2LXRvdHAta2V5LTAxMjM0NTY3ODk="
     telegram_bot_token: str | None = None
     frontend_url: str = "http://localhost:8080"
 
@@ -44,6 +48,8 @@ class Settings(BaseSettings):
     page_retry_base_seconds: int = 60
     notification_max_attempts: int = 5
     notification_retry_base_seconds: int = 60
+    webhook_timeout_seconds: float = 10.0
+    webhook_allow_private_networks: bool = False
 
     email_verification_enabled: bool = False
     password_reset_enabled: bool = False

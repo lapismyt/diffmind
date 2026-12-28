@@ -1,6 +1,8 @@
+import asyncio
 import hashlib
 import html
 import logging
+import re
 import time
 from datetime import UTC, date, datetime, timedelta
 from email.message import EmailMessage as MIMEMessage
@@ -41,6 +43,7 @@ from diffmind_worker.notification_policy import (
     resolve_timezone,
 )
 from diffmind_worker.settings import settings
+from diffmind_worker.webhook import decrypt_webhook_secret, post_webhook
 
 logger = logging.getLogger(__name__)
 
@@ -105,12 +108,18 @@ async def _fetch_page(
     selector: str | None,
     ignore_patterns: list[str],
     previous_content: str | None,
+    wait_for_selector: str | None = None,
+    wait_after_load_ms: int = 0,
+    scroll_page: bool = False,
 ) -> dict[str, Any]:
     payload = {
         "url": url,
         "selector": selector,
         "ignore_patterns": ignore_patterns,
         "previous_content": previous_content,
+        "wait_for_selector": wait_for_selector,
+        "wait_after_load_ms": wait_after_load_ms,
+        "scroll_page": scroll_page,
     }
     timeout = httpx.Timeout(90.0, connect=10.0)
     async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
@@ -172,6 +181,9 @@ async def _run_check(page_id: int) -> None:
         url = page.url
         selector = page.selector
         ignore_patterns = list(page.ignore_patterns or [])
+        wait_for_selector = page.wait_for_selector
+        wait_after_load_ms = page.wait_after_load_ms
+        scroll_page = bool(page.scroll_page)
         interval_seconds = page.interval_seconds
         snapshot_result = await session.execute(
             select(Snapshot)
@@ -190,6 +202,9 @@ async def _run_check(page_id: int) -> None:
             selector=selector,
             ignore_patterns=ignore_patterns,
             previous_content=previous_content,
+            wait_for_selector=wait_for_selector,
+            wait_after_load_ms=wait_after_load_ms,
+            scroll_page=scroll_page,
         )
     except Exception as exc:  # noqa: BLE001 - scraper/network failures are recorded on the page
         await _mark_error(page_id, str(exc))
@@ -391,6 +406,139 @@ def _notification_text(
     return text
 
 
+REGEX_ALERT_TIMEOUT_SECONDS = 1.0
+
+
+def _run_alert_regex(pattern: str, haystack: str) -> bool:
+    try:
+        return re.search(pattern, haystack) is not None
+    except re.error:
+        return True
+
+
+async def _alert_matches(
+    alert_condition: dict[str, Any] | None, diff: str, summary: str | None
+) -> bool:
+    if not alert_condition:
+        return True
+    mode = alert_condition.get("mode")
+    value = alert_condition.get("value")
+    if not isinstance(mode, str) or not isinstance(value, str) or not value:
+        return True
+    haystack = f"{summary or ''}\n{diff}"
+    if len(haystack) > 20_000:
+        haystack = haystack[:20_000]
+    if mode == "contains":
+        return value.lower() in haystack.lower()
+    if mode == "not_contains":
+        return value.lower() not in haystack.lower()
+    if mode == "regex":
+        try:
+            return await asyncio.wait_for(
+                asyncio.to_thread(_run_alert_regex, value, haystack),
+                timeout=REGEX_ALERT_TIMEOUT_SECONDS,
+            )
+        except TimeoutError:
+            logger.warning("Alert regex timed out; treating as matched")
+            return True
+    return True
+
+
+def _header_safe(value: str) -> str:
+    cleaned = " ".join(value.replace("\r", " ").replace("\n", " ").split())
+    return cleaned[:200]
+
+
+def _change_email(
+    *,
+    recipient: str,
+    title: str,
+    page_url: str,
+    page_id: int,
+    summary: str | None,
+    diff: str,
+) -> MIMEMessage:
+    details_url = f"{settings.frontend_url.rstrip('/')}/pages/{page_id}"
+    snippet = summary if summary else _truncate(diff, 1500)
+    text = (
+        f"Page changed: {title}\n"
+        f"{page_url}\n\n"
+        f"{snippet}\n\n"
+        f"Open change history: {details_url}"
+    )
+    html_body = (
+        f"<h2>Page changed</h2>"
+        f'<p><a href="{html.escape(page_url, quote=True)}">'
+        f"{html.escape(title)}</a></p>"
+        f"<pre>{html.escape(snippet)}</pre>"
+        f'<p><a href="{html.escape(details_url, quote=True)}">'
+        "Open change history</a></p>"
+    )
+    message = MIMEMessage()
+    from_name = settings.smtp_from_name or "DiffMind"
+    message["From"] = formataddr((from_name, settings.smtp_from_email or ""))
+    message["To"] = recipient
+    message["Subject"] = f"Page changed: {_header_safe(title)}"
+    message.set_content(text)
+    message.add_alternative(html_body, subtype="html")
+    return message
+
+
+def _digest_email(
+    *, recipient: str, kind: str, period_date: date, messages: list[str]
+) -> MIMEMessage:
+    label = "Daily digest" if kind == "daily" else "Weekly digest"
+    subject = f"DiffMind {label.lower()} — {period_date.isoformat()}"
+    combined_html = "\n".join(f"<div>{message}</div>" for message in messages)
+    plain = html.unescape(re.sub(r"<[^>]+>", "\n", combined_html))
+    message = MIMEMessage()
+    from_name = settings.smtp_from_name or "DiffMind"
+    message["From"] = formataddr((from_name, settings.smtp_from_email or ""))
+    message["To"] = recipient
+    message["Subject"] = subject
+    message.set_content(plain)
+    message.add_alternative(combined_html, subtype="html")
+    return message
+
+
+async def _deliver_change_email(
+    *,
+    recipient: str,
+    title: str,
+    page_url: str,
+    page_id: int,
+    summary: str | None,
+    diff: str,
+) -> None:
+    if not settings.smtp_host or not settings.smtp_from_email:
+        raise RuntimeError("SMTP_HOST and SMTP_FROM_EMAIL are not configured")
+    await _deliver_email(
+        _change_email(
+            recipient=recipient,
+            title=title,
+            page_url=page_url,
+            page_id=page_id,
+            summary=summary,
+            diff=diff,
+        )
+    )
+
+
+async def _deliver_digest_email(
+    *, recipient: str, kind: str, period_date: date, messages: list[str]
+) -> None:
+    if not settings.smtp_host or not settings.smtp_from_email:
+        raise RuntimeError("SMTP_HOST and SMTP_FROM_EMAIL are not configured")
+    await _deliver_email(
+        _digest_email(
+            recipient=recipient,
+            kind=kind,
+            period_date=period_date,
+            messages=messages,
+        )
+    )
+
+
 async def _mark_notification_sent(change_id: int, error: str | None = None) -> None:
     async with async_session_maker() as session, session.begin():
         result = await session.execute(select(Change).where(Change.id == change_id))
@@ -409,6 +557,17 @@ async def _defer_notification(change_id: int, until: datetime) -> None:
         if change is not None and change.notified_at is None:
             change.notification_next_attempt_at = until
     metrics.NOTIFICATIONS.labels(status="deferred").inc()
+
+
+async def _mark_notification_filtered(change_id: int, reason: str) -> None:
+    async with async_session_maker() as session, session.begin():
+        change = await session.get(Change, change_id)
+        if change is not None and change.notified_at is None:
+            change.notified_at = datetime.now(UTC)
+            change.notification_error = None
+            change.notification_next_attempt_at = None
+    metrics.NOTIFICATIONS.labels(status="filtered").inc()
+    logger.info("Notification for change %s filtered: %s", change_id, reason)
 
 
 async def _mark_notification_failed(
@@ -541,12 +700,6 @@ async def send_notification(change_id: int) -> None:
         if not acquired:
             return
 
-        if not settings.telegram_bot_token:
-            await _mark_notification_failed(
-                change_id, "TELEGRAM_BOT_TOKEN is not configured", fatal=True
-            )
-            return
-
         async with async_session_maker() as session:
             result = await session.execute(
                 select(Change, TrackedPage, User)
@@ -560,24 +713,25 @@ async def send_notification(change_id: int) -> None:
             change, page, user = row
             if change.notified_at is not None:
                 return
-            tg_id = user.tg_id
             user_id = user.id
+            tg_id = user.tg_id
+            email_address = user.email
+            email_verified = user.email_verified_at is not None
+            email_enabled = bool(user.email_notifications_enabled)
+            webhook_url = user.webhook_url
+            webhook_secret = user.webhook_secret or ""
             title = page.display_name or page.title or page.url
             page_url = page.url
             page_id = page.id
             notify_enabled = bool(page.notify_enabled)
+            alert_condition = page.alert_condition
             summary = change.summary
             diff = change.diff
+            change_created_at = change.created_at
             notification_mode = user.notification_mode or "instant"
             timezone = user.timezone
             quiet_hours_start = user.quiet_hours_start
             quiet_hours_end = user.quiet_hours_end
-
-        if tg_id is None:
-            await _mark_notification_failed(
-                change_id, "Telegram account is not linked", fatal=True
-            )
-            return
 
         if notification_mode != "instant":
             logger.debug(
@@ -591,6 +745,31 @@ async def send_notification(change_id: int) -> None:
             logger.debug(
                 "Skipping instant notification for change %s on muted page",
                 change_id,
+            )
+            return
+
+        if not await _alert_matches(alert_condition, diff, summary):
+            await _mark_notification_filtered(
+                change_id, "alert condition was not matched"
+            )
+            return
+
+        has_email = email_enabled and email_verified
+        has_webhook = bool(webhook_url)
+        has_telegram = tg_id is not None
+        if not has_telegram and not has_email and not has_webhook:
+            await _mark_notification_failed(
+                change_id, "Telegram account is not linked", fatal=True
+            )
+            return
+        if (
+            has_telegram
+            and not settings.telegram_bot_token
+            and not has_email
+            and not has_webhook
+        ):
+            await _mark_notification_failed(
+                change_id, "TELEGRAM_BOT_TOKEN is not configured", fatal=True
             )
             return
 
@@ -609,40 +788,109 @@ async def send_notification(change_id: int) -> None:
             await _defer_notification(change_id, defer_until)
             return
 
-        text = _notification_text(
-            title=title,
-            page_url=page_url,
-            page_id=page_id,
-            summary=summary,
-            diff=diff,
-        )
-        bot = Bot(token=settings.telegram_bot_token)
-        try:
-            await bot.send_message(
-                chat_id=tg_id,
-                text=text,
-                disable_web_page_preview=True,
-                parse_mode="HTML",
-            )
-        except TelegramForbiddenError as exc:
-            async with async_session_maker() as session, session.begin():
-                result = await session.execute(select(User).where(User.id == user_id))
-                user = result.scalar_one_or_none()
-                if user is not None:
-                    user.tg_id = None
-            await _mark_notification_failed(
-                change_id, f"Telegram forbidden, account unlinked: {exc}", fatal=True
-            )
-            return
-        except Exception as exc:  # noqa: BLE001 - transient Telegram/network failures are retried
-            logger.warning(
-                "Failed to send Telegram notification for change %s: %s", change_id, exc
-            )
-            await _mark_notification_failed(change_id, str(exc))
-            return
-        finally:
-            await bot.session.close()
+        delivered = 0
+        errors: list[str] = []
+        fatal = False
 
+        if has_telegram:
+            if not settings.telegram_bot_token:
+                errors.append("TELEGRAM_BOT_TOKEN is not configured")
+            else:
+                text = _notification_text(
+                    title=title,
+                    page_url=page_url,
+                    page_id=page_id,
+                    summary=summary,
+                    diff=diff,
+                )
+                bot = Bot(token=settings.telegram_bot_token)
+                try:
+                    await bot.send_message(
+                        chat_id=tg_id,
+                        text=text,
+                        disable_web_page_preview=True,
+                        parse_mode="HTML",
+                    )
+                    delivered += 1
+                except TelegramForbiddenError as exc:
+                    async with async_session_maker() as session, session.begin():
+                        result = await session.execute(
+                            select(User).where(User.id == user_id)
+                        )
+                        user = result.scalar_one_or_none()
+                        if user is not None:
+                            user.tg_id = None
+                    if not has_email and not has_webhook:
+                        errors.append(f"Telegram forbidden, account unlinked: {exc}")
+                        fatal = True
+                    else:
+                        logger.warning(
+                            "Telegram forbidden for change %s; unlinked and "
+                            "continuing with other channels",
+                            change_id,
+                        )
+                except Exception as exc:  # noqa: BLE001 - transient Telegram/network failures are retried
+                    logger.warning(
+                        "Failed to send Telegram notification for change %s: %s",
+                        change_id,
+                        exc,
+                    )
+                    errors.append(f"Telegram: {exc}")
+                finally:
+                    await bot.session.close()
+
+        if has_email:
+            try:
+                await _deliver_change_email(
+                    recipient=email_address,
+                    title=title,
+                    page_url=page_url,
+                    page_id=page_id,
+                    summary=summary,
+                    diff=diff,
+                )
+                delivered += 1
+            except Exception as exc:  # noqa: BLE001 - SMTP/network errors are retried
+                logger.warning(
+                    "Failed to send email notification for change %s: %s",
+                    change_id,
+                    exc,
+                )
+                errors.append(f"Email: {exc}")
+
+        if has_webhook:
+            payload = {
+                "event": "change.detected",
+                "change_id": change_id,
+                "page_id": page_id,
+                "page_title": title,
+                "page_url": page_url,
+                "summary": summary,
+                "diff": _truncate(diff, 5000),
+                "created_at": (
+                    change_created_at.isoformat() if change_created_at else None
+                ),
+            }
+            try:
+                await post_webhook(
+                    webhook_url or "",
+                    payload,
+                    decrypt_webhook_secret(webhook_secret),
+                    allow_private=settings.webhook_allow_private_networks,
+                    timeout_seconds=settings.webhook_timeout_seconds,
+                )
+                delivered += 1
+            except Exception as exc:  # noqa: BLE001 - webhook/network failures are retried
+                logger.warning(
+                    "Failed to deliver webhook notification for change %s: %s",
+                    change_id,
+                    exc,
+                )
+                errors.append(f"Webhook: {exc}")
+
+        if errors:
+            await _mark_notification_failed(change_id, "; ".join(errors), fatal=fatal)
+            return
         await _mark_notification_sent(change_id)
 
 
@@ -773,12 +1021,6 @@ async def send_digest(digest_id: int) -> None:
         if not acquired:
             return
 
-        if not settings.telegram_bot_token:
-            await _mark_digest_failed(
-                digest_id, "TELEGRAM_BOT_TOKEN is not configured", fatal=True
-            )
-            return
-
         async with async_session_maker() as session:
             digest = await session.get(NotificationDigest, digest_id)
             if digest is None or digest.status != "pending":
@@ -788,14 +1030,32 @@ async def send_digest(digest_id: int) -> None:
                 return
             user_id = user.id
             tg_id = user.tg_id
+            email_address = user.email
+            email_verified = user.email_verified_at is not None
+            email_enabled = bool(user.email_notifications_enabled)
+            webhook_url = user.webhook_url
+            webhook_secret = user.webhook_secret or ""
             timezone = user.timezone
             kind = digest.kind
             period_date = digest.period_date
             change_ids = list(digest.change_ids or [])
 
-        if tg_id is None:
+        has_email = email_enabled and email_verified
+        has_webhook = bool(webhook_url)
+        has_telegram = tg_id is not None
+        if not has_telegram and not has_email and not has_webhook:
             await _mark_digest_failed(
                 digest_id, "Telegram account is not linked", fatal=True
+            )
+            return
+        if (
+            has_telegram
+            and not settings.telegram_bot_token
+            and not has_email
+            and not has_webhook
+        ):
+            await _mark_digest_failed(
+                digest_id, "TELEGRAM_BOT_TOKEN is not configured", fatal=True
             )
             return
 
@@ -815,8 +1075,12 @@ async def send_digest(digest_id: int) -> None:
                 )
                 .order_by(Change.created_at.asc(), Change.id.asc())
             )
-            rows = list(result.all())
+            all_rows = list(result.all())
 
+        rows = []
+        for change, page in all_rows:
+            if await _alert_matches(page.alert_condition, change.diff, change.summary):
+                rows.append((change, page))
         if not rows:
             await _mark_digest_empty(digest_id)
             return
@@ -824,37 +1088,104 @@ async def send_digest(digest_id: int) -> None:
         messages = _digest_messages(
             kind=kind,
             period_date=period_date,
-            rows=[tuple(row) for row in rows],
+            rows=[(change, page) for change, page in rows],
             timezone=timezone,
         )
-        bot = Bot(token=settings.telegram_bot_token)
-        try:
-            for message in messages:
-                await bot.send_message(
-                    chat_id=tg_id,
-                    text=message,
-                    disable_web_page_preview=True,
-                    parse_mode="HTML",
-                )
-        except TelegramForbiddenError as exc:
-            async with async_session_maker() as session, session.begin():
-                result = await session.execute(select(User).where(User.id == user_id))
-                user = result.scalar_one_or_none()
-                if user is not None:
-                    user.tg_id = None
-            await _mark_digest_failed(
-                digest_id,
-                f"Telegram forbidden, account unlinked: {exc}",
-                fatal=True,
-            )
-            return
-        except Exception as exc:  # noqa: BLE001 - transient Telegram/network failures are retried
-            logger.warning("Failed to send Telegram digest %s: %s", digest_id, exc)
-            await _mark_digest_failed(digest_id, str(exc))
-            return
-        finally:
-            await bot.session.close()
+        delivered = 0
+        errors: list[str] = []
+        fatal = False
 
+        if has_telegram:
+            if not settings.telegram_bot_token:
+                errors.append("TELEGRAM_BOT_TOKEN is not configured")
+            else:
+                bot = Bot(token=settings.telegram_bot_token)
+                try:
+                    for message in messages:
+                        await bot.send_message(
+                            chat_id=tg_id,
+                            text=message,
+                            disable_web_page_preview=True,
+                            parse_mode="HTML",
+                        )
+                    delivered += 1
+                except TelegramForbiddenError as exc:
+                    async with async_session_maker() as session, session.begin():
+                        result = await session.execute(
+                            select(User).where(User.id == user_id)
+                        )
+                        user = result.scalar_one_or_none()
+                        if user is not None:
+                            user.tg_id = None
+                    if not has_email and not has_webhook:
+                        errors.append(f"Telegram forbidden, account unlinked: {exc}")
+                        fatal = True
+                    else:
+                        logger.warning(
+                            "Telegram forbidden for digest %s; unlinked and "
+                            "continuing with other channels",
+                            digest_id,
+                        )
+                except Exception as exc:  # noqa: BLE001 - transient Telegram/network failures are retried
+                    logger.warning(
+                        "Failed to send Telegram digest %s: %s", digest_id, exc
+                    )
+                    errors.append(f"Telegram: {exc}")
+                finally:
+                    await bot.session.close()
+
+        if has_email:
+            try:
+                await _deliver_digest_email(
+                    recipient=email_address,
+                    kind=kind,
+                    period_date=period_date,
+                    messages=messages,
+                )
+                delivered += 1
+            except Exception as exc:  # noqa: BLE001 - SMTP/network errors are retried
+                logger.warning("Failed to send email digest %s: %s", digest_id, exc)
+                errors.append(f"Email: {exc}")
+
+        if has_webhook:
+            payload = {
+                "event": "notification.digest",
+                "digest_id": digest_id,
+                "kind": kind,
+                "period_date": period_date.isoformat(),
+                "changes": [
+                    {
+                        "change_id": change.id,
+                        "page_id": page.id,
+                        "page_title": page.display_name or page.title or page.url,
+                        "page_url": page.url,
+                        "summary": change.summary,
+                        "diff": _truncate(change.diff, 3000),
+                        "created_at": (
+                            change.created_at.isoformat() if change.created_at else None
+                        ),
+                    }
+                    for change, page in rows
+                ],
+            }
+            try:
+                await post_webhook(
+                    webhook_url or "",
+                    payload,
+                    decrypt_webhook_secret(webhook_secret),
+                    allow_private=settings.webhook_allow_private_networks,
+                    timeout_seconds=settings.webhook_timeout_seconds,
+                )
+                delivered += 1
+            except Exception as exc:  # noqa: BLE001 - webhook/network failures are retried
+                logger.warning(
+                    "Failed to deliver webhook digest %s: %s", digest_id, exc
+                )
+                errors.append(f"Webhook: {exc}")
+
+        if errors:
+            await _mark_digest_failed(digest_id, "; ".join(errors), fatal=fatal)
+            return
         await _mark_digest_sent(digest_id, [change.id for change, _ in rows])
 
 

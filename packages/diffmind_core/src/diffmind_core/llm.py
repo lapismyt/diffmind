@@ -141,3 +141,41 @@ async def answer_question(
         f"Question: {question}"
     )
     return await client.complete(system, user, temperature=0.1, max_tokens=900)
+
+
+async def answer_question_across_pages(
+    client: LLMClient,
+    *,
+    changes: list[tuple[str | None, str, str, str, str | None]],
+    question: str,
+) -> str:
+    """Answer a question using changes from several tracked pages.
+
+    Each tuple is (page_title, url, created_at, diff, summary).
+    """
+    system = (
+        "You are an assistant that answers questions about changes of tracked web "
+        "pages. Use only the supplied change history. If the answer is not in the "
+        "history, say so. Be concise but specific, mention page names and dates "
+        "when useful. Reply in English."
+    )
+
+    history_parts: list[str] = []
+    used = 0
+    for page_title, url, created_at, diff, summary in changes:
+        block = f"### Page: {page_title or url}\nURL: {url}\n"
+        block += f"Changed at: {created_at}\n"
+        if summary:
+            block += f"Summary: {summary}\n"
+        block += f"Diff:\n{_truncate(diff, 4000)}\n"
+        if used + len(block) > MAX_CONTEXT_CHARS:
+            break
+        history_parts.append(block)
+        used += len(block)
+
+    history = "\n".join(history_parts) if history_parts else "(no changes recorded yet)"
+    user = (
+        f"Change history across tracked pages (newest first):\n{history}\n\n"
+        f"Question: {question}"
+    )
+    return await client.complete(system, user, temperature=0.1, max_tokens=900)
