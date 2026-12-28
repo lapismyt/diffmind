@@ -20,6 +20,10 @@ x-python-common: &python-common
     JWT_SECRET: ${JWT_SECRET:-dev-jwt-secret-change-me}
     TOTP_ENCRYPTION_KEY: ${TOTP_ENCRYPTION_KEY:-ZGlmZm1pbmQtZGV2LXRvdHAta2V5LTAxMjM0NTY3ODk=}
     TWO_FACTOR_CHALLENGE_TTL_SECONDS: ${TWO_FACTOR_CHALLENGE_TTL_SECONDS:-300}
+    TWO_FACTOR_TRUSTED_DEVICE_DAYS: ${TWO_FACTOR_TRUSTED_DEVICE_DAYS:-30}
+    WEBAUTHN_RP_ID: ${WEBAUTHN_RP_ID:-}
+    WEBAUTHN_RP_NAME: ${WEBAUTHN_RP_NAME:-DiffMind}
+    WEBAUTHN_CHALLENGE_TTL_SECONDS: ${WEBAUTHN_CHALLENGE_TTL_SECONDS:-300}
     TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
     TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:-diffmind_bot}
     FRONTEND_URL: ${FRONTEND_URL:-http://localhost:8080}
@@ -40,6 +44,10 @@ x-python-common: &python-common
     PAGE_RETRY_BASE_SECONDS: ${PAGE_RETRY_BASE_SECONDS:-60}
     NOTIFICATION_MAX_ATTEMPTS: ${NOTIFICATION_MAX_ATTEMPTS:-5}
     NOTIFICATION_RETRY_BASE_SECONDS: ${NOTIFICATION_RETRY_BASE_SECONDS:-60}
+    WEBHOOK_TIMEOUT_SECONDS: ${WEBHOOK_TIMEOUT_SECONDS:-10}
+    WEBHOOK_ALLOW_PRIVATE_NETWORKS: ${WEBHOOK_ALLOW_PRIVATE_NETWORKS:-false}
+    OTEL_TRACES_ENABLED: ${OTEL_TRACES_ENABLED:-false}
+    OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
     RETENTION_ENABLED: ${RETENTION_ENABLED:-true}
     RETENTION_DAYS: ${RETENTION_DAYS:-180}
     RETENTION_MAX_CHANGES_PER_PAGE: ${RETENTION_MAX_CHANGES_PER_PAGE:-500}
@@ -99,6 +107,8 @@ services:
       sh -c "alembic upgrade head &&
       granian --interface asgi diffmind_api.main:app
       --host 0.0.0.0 --port 8000 --loop uvloop"
+    environment:
+      OTEL_SERVICE_NAME: diffmind-api
     ports:
       - "8000:8000"
     depends_on:
@@ -126,6 +136,8 @@ services:
     command: >
       taskiq worker diffmind_worker.broker:broker diffmind_worker.tasks
       --workers 1 --log-level INFO
+    environment:
+      OTEL_SERVICE_NAME: diffmind-worker
     depends_on:
       api:
         condition: service_healthy
@@ -143,6 +155,8 @@ services:
   scheduler:
     <<: *python-common
     command: python -m diffmind_worker.scheduler
+    environment:
+      OTEL_SERVICE_NAME: diffmind-worker
     depends_on:
       api:
         condition: service_healthy

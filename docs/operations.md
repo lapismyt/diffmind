@@ -65,6 +65,24 @@ truncates errors before storing/sending to logs where they could be long.
 `docker compose logs -f api worker scheduler bot scraper` is the simplest way
 to follow them.
 
+## Outbox and DLQ recovery
+
+The internal admin API (`/internal/admin/*`, `X-Internal-Token`) summarizes
+pending/failed outbox rows (`GET /outbox`) and requeues a failed change
+notification, digest or email (`POST /changes/{id}/retry`,
+`POST /digests/{id}/retry`, `POST /emails/{id}/retry`). Requeued rows are
+picked up by the scheduler on its next loop; emails whose payload was cleared
+cannot be retried and must be requested again. The taskiq dead-letter queue
+(`taskiq.dead_letter`) can be inspected/replayed with RabbitMQ tooling; fixing
+the underlying failure (e.g. SMTP) before replaying is recommended.
+
+## Tracing
+
+Set `OTEL_TRACES_ENABLED=true` and `OTEL_EXPORTER_OTLP_ENDPOINT` (for example
+`http://otel-collector:4318/v1/traces`) to export OpenTelemetry traces from API
+and worker. Tracing is inactive when the endpoint is empty; existing request
+IDs and Prometheus metrics remain available without a collector.
+
 ## Metrics
 
 Prometheus metrics are exposed by:
@@ -261,7 +279,8 @@ See [Deployment — backup and restore](deployment.md#backup-and-restore).
 Schedule `deploy/backup.sh` (custom-format `pg_dump`, mode 0600, age rotation
 default 14 days) and test restores periodically. Include `.env.prod` and TLS
 certificates in off-host secret backups; rotating `TOTP_ENCRYPTION_KEY` breaks
-existing 2FA enrollment.
+existing 2FA enrollment and webhook signing secret decryption (users must re-save
+webhook URLs).
 
 ### Upgrades
 

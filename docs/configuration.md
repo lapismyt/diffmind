@@ -52,8 +52,8 @@ generate the TOTP key with:
 python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 ```
 
-Keep `TOTP_ENCRYPTION_KEY` stable: rotating it makes existing TOTP secrets
-undecryptable. Rotating `JWT_SECRET` invalidates access tokens (users refresh
+Keep `TOTP_ENCRYPTION_KEY` stable: rotating it makes existing TOTP secrets and
+webhook signing secrets undecryptable. Rotating `JWT_SECRET` invalidates access tokens (users refresh
 on next request if their session is still valid). Changing
 `INTERNAL_TOKEN` requires restarting API and bot together.
 
@@ -81,7 +81,11 @@ on next request if their session is still valid). Changing
 | `REFRESH_REUSE_GRACE_SECONDS` | API | `5` | Grace window for concurrent refresh of a just-rotated token; replay outside it revokes the token family |
 | `COOKIE_SECURE` | API | `false` | Adds `Secure` to the refresh cookie; must be `true` in production |
 | `TWO_FACTOR_CHALLENGE_TTL_SECONDS` | API | `300` | Lifetime of the 2FA login challenge token |
-| `TOTP_ENCRYPTION_KEY` | API | dev Fernet key in Compose | Fernet key encrypting `users.totp_secret_encrypted`; must be valid, unique and stable in production |
+| `TWO_FACTOR_TRUSTED_DEVICE_DAYS` | API | `30` | Lifetime of trusted-device cookies that skip TOTP on that device |
+| `WEBAUTHN_RP_ID` | API | host of `FRONTEND_URL` | WebAuthn relying party id; must match the public site's registrable domain |
+| `WEBAUTHN_RP_NAME` | API | `DiffMind` | WebAuthn relying party display name |
+| `WEBAUTHN_CHALLENGE_TTL_SECONDS` | API | `300` | Lifetime of passkey registration/login challenges in Redis |
+| `TOTP_ENCRYPTION_KEY` | API, worker | dev Fernet key in Compose | Fernet key encrypting `users.totp_secret_encrypted` and `users.webhook_secret`; must be valid, unique and stable in production (API writes/reads, worker decrypts for delivery) |
 | `TRUST_PROXY_HEADERS` | API | `false` (`true` in Compose) | Trust `X-Real-IP` / first `X-Forwarded-For` for client IP (rate limits/audit). Enable only behind nginx; do not enable if clients can reach the API directly |
 | `PASSWORD_BREACH_CHECK_ENABLED` | API | `false` | Check new passwords against Have I Been Pwned using k-anonymity (only a 5-char SHA-1 prefix leaves the process); fails open on outage |
 | `HIBP_TIMEOUT_SECONDS` | API | `3.0` | Timeout for the HIBP range request |
@@ -189,6 +193,8 @@ The bot also needs `API_URL` and `FRONTEND_URL` (see core infrastructure).
 | `PAGE_RETRY_BASE_SECONDS` | Worker | `60` | Base delay for page check failures: `min(base * 2^(failures-1), interval_seconds)` (exponent capped at 10) |
 | `NOTIFICATION_MAX_ATTEMPTS` | Worker/scheduler | `5` | Max delivery attempts for a change notification or digest |
 | `NOTIFICATION_RETRY_BASE_SECONDS` | Worker/scheduler | `60` | Base delay for notification/digest retry (`base * 2^(attempts-1)`, exponent capped at 10); scheduler claim lease for notifications/digests |
+| `WEBHOOK_TIMEOUT_SECONDS` | Worker | `10.0` | Timeout for user webhook delivery requests |
+| `WEBHOOK_ALLOW_PRIVATE_NETWORKS` | Worker | `false` | Test only: disables webhook SSRF address blocking; never enable in production |
 | `SCHEDULER_INTERVAL_SECONDS` | Scheduler | `5.0` | Sleep between scheduler loops |
 | `SCHEDULER_BATCH_SIZE` | Scheduler | `50` | Max rows claimed per queue/type per loop (pages, notifications, digests, emails) |
 | `RETENTION_ENABLED` | Worker/scheduler | `true` | Run periodic pruning from the scheduler process |
@@ -221,6 +227,9 @@ delay 600 ms, content max 500,000 chars, diff max 200,000 chars. See
 | `METRICS_TOKEN` | API, worker/scheduler | none | Bearer token for metrics endpoints. Production requires it when metrics are enabled |
 | `WORKER_METRICS_PORT` | Worker | `9100` | Internal metrics port exposed by the worker container |
 | `SCHEDULER_METRICS_PORT` | Scheduler | `9101` | Internal metrics port exposed by the scheduler container |
+| `OTEL_TRACES_ENABLED` | API, worker | `false` | Enable OpenTelemetry OTLP/HTTP tracing (FastAPI, SQLAlchemy, HTTPX spans) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | API, worker | empty | OTLP/HTTP traces endpoint; tracing is inactive when empty |
+| `OTEL_SERVICE_NAME` | API, worker | `diffmind-api` / `diffmind-worker` | OTel `service.name` resource attribute |
 
 Prometheus scrapes `api:8000/metrics`, `worker:9100/metrics`,
 `scheduler:9101/metrics` with the bearer token in the `observability` Compose

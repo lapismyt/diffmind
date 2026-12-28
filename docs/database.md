@@ -22,9 +22,12 @@ See also: [Architecture](architecture.md), [Worker and scheduler](worker.md),
 | `tracked_pages` | API, worker, scheduler | Tracked URLs, selectors, ignore patterns, schedule and status |
 | `snapshots` | Worker | Normalized page text and SHA-256 hash from each successful check |
 | `changes` | Worker, API | One diff per detected content change with notification/embedding outbox fields |
-| `change_embeddings` | Worker, API | pgvector embeddings of changes for semantic Q&A |
+| `change_embeddings` | Worker, API | pgvector(1536) embeddings of changes for semantic Q&A with an HNSW cosine index |
 | `notification_digests` | Scheduler, worker | Daily/weekly digest outboxes |
-| `email_messages` | API, scheduler, worker | Transactional email outbox for verification and password reset |
+| `email_messages` | API, scheduler, worker | Transactional email outbox for verification, password reset and account emails |
+| `trusted_devices` | API | Hashed "remember this device" 2FA bypass tokens with expiry |
+| `audit_events` | API | User security audit trail (no secrets) |
+| `webauthn_credentials` | API | WebAuthn passkeys: credential id, public key PEM, algorithm, sign counter |
 
 `users`, `folders`, `tags` and `tracked_pages` include `created_at`/`updated_at`
 from `TimestampMixin` (`updated_at` is set by SQLAlchemy `onupdate`).
@@ -63,7 +66,10 @@ Columns beyond timestamps: `email` (unique case-insensitively), `timezone`
 `password_hash`, `tg_link_code` (unique) and `tg_link_expires_at`,
 `email_verified_at`, `email_verification_token_hash`/`expires_at`/`sent_at`,
 `password_reset_token_hash`/`expires_at`/`sent_at`, `totp_secret_encrypted`,
-`totp_enabled_at` and `totp_last_used_step`.
+`totp_enabled_at`, `totp_last_used_step`, `email_notifications_enabled`,
+`webhook_url` and `webhook_secret`. `tracked_pages` also stores render options
+(`wait_for_selector`, `wait_after_load_ms`, `scroll_page`) and the optional
+conditional alert (`alert_condition` JSONB).
 
 Constraints and indexes:
 

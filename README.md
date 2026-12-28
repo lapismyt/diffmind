@@ -182,11 +182,15 @@ Smoke scenario:
 | ------------------------ | -------------------------------- | ------------------------------------------------ |
 | `ENVIRONMENT`            | `development`                    | Set `production` to enforce strict startup checks on secrets, cookies and rate limiting |
 | `JWT_SECRET`             | dev value in compose             | Secret used to sign API access tokens; production requires at least 32 non-placeholder characters |
-| `TOTP_ENCRYPTION_KEY`    | dev value in compose             | Fernet key encrypting stored TOTP secrets; keep stable and set a unique value in production |
+| `TOTP_ENCRYPTION_KEY`    | dev value in compose             | Fernet key encrypting stored TOTP and webhook signing secrets (API and worker); keep stable and set a unique value in production |
 | `ACCESS_TOKEN_TTL_MINUTES` | `15`                           | Access JWT lifetime                              |
 | `REFRESH_TOKEN_TTL_DAYS` | `30`                             | Refresh session lifetime                         |
 | `REFRESH_REUSE_GRACE_SECONDS` | `5`                         | Concurrent refresh replay grace window           |
 | `TWO_FACTOR_CHALLENGE_TTL_SECONDS` | `300`                     | Lifetime of the 2FA login challenge token       |
+| `TWO_FACTOR_TRUSTED_DEVICE_DAYS` | `30`                      | Lifetime of "remember this device" cookies for 2FA |
+| `WEBAUTHN_RP_ID`         | host of `FRONTEND_URL`           | WebAuthn relying party id (passkeys); defaults to the `FRONTEND_URL` hostname |
+| `WEBAUTHN_RP_NAME`       | `DiffMind`                       | WebAuthn relying party display name |
+| `WEBAUTHN_CHALLENGE_TTL_SECONDS` | `300`                     | Lifetime of passkey registration/login challenges |
 | `COOKIE_SECURE`          | `false`                          | Set `true` for HTTPS refresh cookies             |
 | `CORS_ORIGINS`           | `http://localhost:8080,http://localhost:5173` | Comma-separated allowed browser origins (set the public HTTPS origin in production) |
 | `API_URL`                | `http://api:8000`                | API base URL used by the Telegram bot            |
@@ -217,6 +221,9 @@ Smoke scenario:
 | `METRICS_TOKEN`          | dev value in compose             | Required bearer token protecting `/metrics` on API, worker and scheduler |
 | `WORKER_METRICS_PORT`    | `9100`                           | Internal metrics port for the worker             |
 | `SCHEDULER_METRICS_PORT` | `9101`                           | Internal metrics port for the scheduler          |
+| `OTEL_TRACES_ENABLED`    | `false`                          | Enable OpenTelemetry OTLP/HTTP tracing in API/worker |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | empty                       | OTLP/HTTP traces endpoint (e.g. `http://otel-collector:4318/v1/traces`) |
+| `OTEL_SERVICE_NAME`      | `diffmind-api`/`diffmind-worker` | OTel service name (set per service) |
 | `INTERNAL_TOKEN`         | dev value in compose             | Shared secret for API <-> bot internal requests  |
 | `FRONTEND_URL`           | `http://localhost:8080`          | Base URL used in Telegram notification links     |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME` | empty, `diffmind_bot` | Telegram linking controls are shown only when both are set |
@@ -240,6 +247,8 @@ Smoke scenario:
 | `SCHEDULER_BATCH_SIZE`   | `50`                             | Max rows claimed per queue/type per scheduler loop |
 | `NOTIFICATION_MAX_ATTEMPTS` | `5`                           | Delivery attempts before a notification is closed |
 | `NOTIFICATION_RETRY_BASE_SECONDS` | `60`                    | Base delay for notification outbox retries       |
+| `WEBHOOK_TIMEOUT_SECONDS` | `10`                            | Timeout for user webhook deliveries              |
+| `WEBHOOK_ALLOW_PRIVATE_NETWORKS` | `false`                  | Disables webhook SSRF protection for local tests only |
 | `RETENTION_ENABLED`      | `true`                           | Run periodic pruning of old changes/snapshots    |
 | `RETENTION_DAYS`         | `180`                            | Delete changes older than this many days         |
 | `RETENTION_MAX_CHANGES_PER_PAGE` | `500`                    | Keep at most this many changes per page          |
@@ -277,7 +286,7 @@ defense in depth.
 `SCRAPER_ALLOW_PRIVATE_NETWORKS=true` bypasses these checks and exists only for local
 smoke tests against a test server on a private address. Never enable it in production.
 
-Each page can define an optional CSS selector and a list of regular-expression ignore
+Each page can define an optional CSS selector, wait-for-selector selector, extra wait after load (0–15000 ms), full-page scroll, an optional conditional alert (`alert_condition`: `contains`/`not_contains`/`regex`) and a list of regular-expression ignore
 patterns. Patterns are applied line by line before hashing and diffing, so changing
 noise (timestamps, counters, ads) does not create changes or notifications. Selector and
 ignore patterns can be edited on the page detail screen; the API validates regex

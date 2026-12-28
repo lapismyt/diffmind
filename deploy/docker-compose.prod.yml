@@ -24,11 +24,20 @@ x-python-common: &python-common
     COOKIE_SECURE: "true"
     METRICS_ENABLED: ${METRICS_ENABLED:-true}
     LOG_FORMAT: ${LOG_FORMAT:-json}
+    TWO_FACTOR_TRUSTED_DEVICE_DAYS: ${TWO_FACTOR_TRUSTED_DEVICE_DAYS:-30}
+    WEBAUTHN_RP_ID: ${WEBAUTHN_RP_ID:-}
+    WEBAUTHN_CHALLENGE_TTL_SECONDS: ${WEBAUTHN_CHALLENGE_TTL_SECONDS:-300}
+    WEBHOOK_TIMEOUT_SECONDS: ${WEBHOOK_TIMEOUT_SECONDS:-10}
+    WEBHOOK_ALLOW_PRIVATE_NETWORKS: "false"
+    OTEL_TRACES_ENABLED: ${OTEL_TRACES_ENABLED:-false}
+    OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
   restart: unless-stopped
 
 services:
   api:
     <<: *python-common
+    environment:
+      OTEL_SERVICE_NAME: diffmind-api
     command: >
       sh -c "alembic upgrade head &&
       exec granian --interface asgi diffmind_api.main:app
@@ -57,6 +66,8 @@ services:
 
   worker:
     <<: *python-common
+    environment:
+      OTEL_SERVICE_NAME: diffmind-worker
     command: >
       taskiq worker diffmind_worker.broker:broker diffmind_worker.tasks
       --workers 1 --log-level INFO
@@ -76,6 +87,8 @@ services:
 
   scheduler:
     <<: *python-common
+    environment:
+      OTEL_SERVICE_NAME: diffmind-worker
     command: python -m diffmind_worker.scheduler
     depends_on:
       api:

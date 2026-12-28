@@ -150,6 +150,10 @@ internal page endpoints return `PageOut` objects:
   "display_name": "News page",
   "selector": "#content",
   "ignore_patterns": ["^Updated:.*"],
+  "wait_for_selector": ".content",
+  "wait_after_load_ms": 0,
+  "scroll_page": false,
+  "alert_condition": { "mode": "contains", "value": "in stock" },
   "tags": [{ "id": 1, "name": "Work", "color": "blue" }],
   "folder": { "id": 2, "name": "Reading" },
   "interval_seconds": 3600,
@@ -215,7 +219,7 @@ Through the nginx edge these are under `/api/v1/...` (for example
 | --- | --- | --- | --- | --- | --- |
 | POST | `/auth/register` | public | `{email, password}` (password 8–128; email valid) | `201 UserOut` | `409` email already exists; `400` breached password when HIBP check enabled; `429` |
 | POST | `/auth/login` | public | `{email, password}` | `200 TokenResponse` and refresh cookie, or `202 TwoFactorChallengeResponse` | `401` invalid email/password; `403` email not verified (when verification enabled); `429`; sets refresh cookie only when no 2FA challenge |
-| POST | `/auth/login/2fa` | public | `{challenge_token, code}` | `200 TokenResponse` + refresh cookie | `401` invalid/expired challenge or code; `429` per IP/user |
+| POST | `/auth/login/2fa` | public | `{challenge_token, code, trust_device?}` | `200 TokenResponse` + refresh cookie | `401` invalid/expired challenge or code; `429` per IP/user; `trust_device=true` sets a 30-day `diffmind_trusted_device` httpOnly cookie |
 | POST | `/auth/refresh` | refresh cookie | empty body | `200 TokenResponse` + rotated refresh cookie | `401` missing/invalid/expired/reused token (cookie cleared); `429` |
 | POST | `/auth/logout` | refresh cookie | empty body | `204` | Revokes the current session if the cookie matches; clears cookie |
 | POST | `/auth/verify-email` | public | `{token}` | `200 {"verified": true}` | `400` invalid/expired link; `429` |
@@ -230,6 +234,14 @@ Through the nginx edge these are under `/api/v1/...` (for example
 | POST | `/auth/2fa/enable` | bearer | `{code}` | `200 {enabled: true, recovery_codes: [...]}` | `400` invalid code or setup not started; `409` already enabled; revokes other sessions; returns 10 single-use recovery codes once; `429` |
 | POST | `/auth/2fa/disable` | bearer | `{password, code}` | `204` | `400` not enabled/wrong password/invalid code; clears TOTP + recovery codes; revokes other sessions; `429` |
 | POST | `/auth/2fa/recovery-codes/regenerate` | bearer | `{password, code}` | `200 {"recovery_codes": [...]}` | `400` not enabled/wrong password/invalid code; replaces all old recovery codes; `429` |
+| GET | `/auth/2fa/trusted-devices` | bearer | — | `200 TrustedDeviceOut[]` | Active "remember this device" entries |
+| DELETE | `/auth/2fa/trusted-devices` | bearer | — | `204` | Revokes all trusted devices and clears the cookie |
+| GET | `/auth/passkeys` | bearer | — | `200 PasskeyOut[]` | Registered WebAuthn passkeys |
+| POST | `/auth/passkeys/register/options` | bearer | empty body | `200` PublicKeyCredentialCreationOptions | Generates a one-time challenge stored in Redis (300 s) |
+| POST | `/auth/passkeys/register/verify` | bearer | `{name, password, credential}` | `200 PasskeyOut` | Requires current password (step-up), verifies `none` attestation, RP ID, origin, UV flag and challenge; supports ES256/RS256; max 10 passkeys |
+| POST | `/auth/passkeys/login/options` | public | `{email}` | `200 PublicKeyCredentialRequestOptions` | Requests `userVerification: required`; returns an empty `allowCredentials` for unknown emails |
+| POST | `/auth/passkeys/login/verify` | public | `{credential}` | `200 TokenResponse` + refresh cookie | Requires UV, verifies challenge, origin, RP ID hash, signature and monotonic non-resetting sign count; `401` on failure; rate-limited per IP and user |
+| DELETE | `/auth/passkeys/{passkey_id}` | bearer | `{password}` | `204` | Requires current password (step-up); `404` not owned. Password change/reset removes all passkeys |
 
 `SessionOut` fields: `id` (UUID string), `created_at`, `last_used_at`,
 `expires_at`, `user_agent`, `ip_address`, `is_current`.
@@ -244,8 +256,10 @@ Through the nginx edge these are under `/api/v1/...` (for example
 | GET | `/users/me` | bearer | — | `200 UserOut` | Current profile |
 | PATCH | `/users/me` | bearer | `{timezone}` (valid IANA name) | `200 UserOut` | `422` unknown time zone |
 | DELETE | `/users/me` | bearer | `{password}` | `204` | `400` wrong password; fixed limit 5/hour/user; cascades deletion and clears cookie |
-| GET | `/users/me/notifications` | bearer | — | `200 NotificationSettingsOut` | `mode` (`instant`/`daily_digest`/`weekly_digest`), `digest_hour` (0–23), `digest_weekday` (0=Monday…6=Sunday), `quiet_hours_start`/`end` (`HH:MM` or `null`), `timezone` (defaults to `UTC` in response if unset) |
-| PATCH | `/users/me/notifications` | bearer | optional fields: `mode`, `digest_hour`, `digest_weekday`, `quiet_hours_start`, `quiet_hours_end` | `200 NotificationSettingsOut` | Partial update; quiet hours must be both set or both null and start ≠ end; `mode`/hour/weekday cannot be explicitly null (`422`) |
+| GET | `/users/me/notifications` | bearer | — | `200 NotificationSettingsOut` | `mode`, `digest_hour`, `digest_weekday`, quiet hours, `timezone`, `email_notifications_enabled`, `webhook_url`; `webhook_secret` is always `null` |
+| PATCH | `/users/me/notifications` | bearer | optional fields: notification schedule plus `email_notifications_enabled`, `webhook_url` | `200 NotificationSettingsOut` | Partial update; enabling email requires a verified email (`409`); webhook URL must be http(s), ≤2048 chars and contain no credentials; first webhook URL generates an encrypted HMAC signing secret returned **once** in this response, later reads never return it; clearing the URL clears the secret |
+| GET | `/users/me/audit` | bearer | query `limit` 1–100, `before_id` | `200 AuditEventOut[]` | User-scoped security audit events, newest first; no secrets stored |
+| GET | `/users/me/audit` fields | — | — | — | `id`, `event`, `created_at`, `ip_address`, `user_agent`, `details` |
 | POST | `/users/me/telegram/link` | bearer | empty body | `200 {code, deep_link, expires_at}` | Creates a single-use deep-link code valid 15 minutes; `deep_link` uses `TELEGRAM_BOT_USERNAME` |
 | DELETE | `/users/me/telegram/link` | bearer | — | `200 {"linked": false, "tg_id": null}` | Unlinks Telegram and clears link code |
 
@@ -286,6 +300,8 @@ leaves its pages unfiled (`folder_id` becomes `NULL`).
 | GET | `/pages` | query filters | `200 PageOut[]` | See filters below |
 | POST | `/pages` | `PageCreate` | `201 PageOut` | Quota enforced transactionally (`409` when reached); validates owned tags/folder; first check scheduled immediately |
 | POST | `/pages/bulk` | `PageBulkRequest` | `200 {updated, deleted}` | Transactional bulk action on up to 200 owned pages; any missing page id → `404` |
+| POST | `/pages/import` | `{urls?, bookmarks_html?, folder_id?, tag_ids?, interval_seconds?, notify_enabled?}` | `200 {created, skipped}` | Parses Netscape bookmarks HTML and URL lists; deduplicates, skips invalid/already tracked/over quota, max 500 candidates; rate-limited |
+| POST | `/pages/preview` | `PagePreviewRequest` | `200 PagePreviewResponse` | Renders with scraper using selector/wait/scroll/ignore options without saving; preview content truncated to 5000 chars; scraper error codes mapped to safe `422`/`502`/`504` messages (raw scraper/DNS details only logged server-side); rate-limited |
 | GET | `/pages/{page_id}` | — | `200 PageOut` | `404` if not owned |
 | PATCH | `/pages/{page_id}` | `PageUpdate` | `200 PageOut` | Partial update; see semantics below |
 | DELETE | `/pages/{page_id}` | — | `204` | Cascades snapshots/changes/tags links |
@@ -331,6 +347,8 @@ The dashboard stores its filter state in the browser URL as `q`, repeated
 - `tag_ids`: unique owned tag ids; max 10.
 - `folder_id`: optional owned folder id.
 - `notify_enabled`: default `true`.
+- `wait_for_selector` (≤512 chars), `wait_after_load_ms` (0–15000), `scroll_page` (bool): render options passed to the scraper.
+- `alert_condition`: optional `{mode: contains|not_contains|regex, value}`. Regex is validated on save; non-matching changes are marked filtered and not delivered.
 
 #### `PATCH /pages/{page_id}` body (`PageUpdate`)
 
@@ -371,9 +389,22 @@ All fields optional; only fields present in the request are applied.
 | Method | Path | Auth | Request | Success | Notes |
 | --- | --- | --- | --- | --- | --- |
 | GET | `/pages/{page_id}/changes` | bearer | query `limit` 1–100 (default 50), `before` cursor | `200 ChangePage` | `404` page not owned; `400` invalid/cross-page cursor; `422` limit out of range |
+| GET | `/changes` | bearer | query `limit` 1–100, `before` global cursor | `200 ChangePage` | Cross-page feed for the current user; items include `page_title` and `page_url`; `400` invalid cursor |
+| POST | `/ask` | bearer | `{question}` (1–2000 chars) | `200 {"answer": "..."}` | Cross-page AI question using the user's recent/semantic changes; `429` AI limit; `503` LLM not configured; `502` provider error |
 | GET | `/changes/{change_id}` | bearer | — | `200 ChangeOut` | `404` not owned |
 | POST | `/changes/{change_id}/summarize` | bearer | empty body | `200 ChangeOut` with `summary` | `404` not owned; `429` AI limit; `503` LLM not configured; `502` provider error. Forces a summary even if one exists; resets embedding state so the new summary gets embedded. |
 | POST | `/pages/{page_id}/ask` | bearer | `{question}` (1–2000 chars) | `200 {"answer": "..."}` | `404` page not owned; `429` AI limit; `503` LLM not configured; `502` provider error. Uses semantic retrieval when available, else latest changes. |
+
+### Internal admin API (`/internal/admin`)
+
+Requires `X-Internal-Token` (`403` otherwise); intended for operators, not exposed by nginx.
+
+| Method | Path | Success | Notes |
+| --- | --- | --- | --- |
+| GET | `/internal/admin/outbox` | `200 AdminOutboxOverview` | Pending/failed counts and recent failed changes, digests and emails |
+| POST | `/internal/admin/changes/{change_id}/retry` | `200 {"queued": true}` | Resets notification state for immediate retry; `404` missing |
+| POST | `/internal/admin/digests/{digest_id}/retry` | `200 {"queued": true}` | Resets a non-sent digest; `409` already sent; `404` missing |
+| POST | `/internal/admin/emails/{email_id}/retry` | `200 {"queued": true}` | Resets failed/cancelled email; `409` already sent or cleared payload; `404` missing |
 
 ### Internal Telegram API (`/internal/telegram`)
 

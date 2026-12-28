@@ -184,3 +184,14 @@ scripts, CSS selector, missing selector), content hash stability and unified
 diff output. CI runs `cargo fmt --check`,
 `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked` and
 `cargo audit` from `services/scraper`.
+
+
+## Browser reuse and render options
+
+The scraper keeps a single shared headless Chromium browser process per worker
+process and opens a fresh page (`about:blank`) for each `/check` request,
+closing the page after capture. If the browser exits or opening a page fails it
+is relaunched automatically, reducing per-request startup cost while keeping
+SSRF request interception, navigation and final-URL checks per page. Requests
+accept per-page render options: `wait_for_selector`, `wait_after_load_ms`
+(0–15000 ms) and `scroll_page` (scroll to bottom to trigger lazy content).

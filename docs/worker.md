@@ -33,6 +33,24 @@ each queue sequentially. Multiple replicas are safe: Redis locks and database
 row locks/unique constraints make duplicate deliveries idempotent, and stale
 scrape results are dropped.
 
+Notification delivery fans out to every configured channel: Telegram (if
+linked), email (if enabled and verified) and the signed webhook. A change whose
+page `alert_condition` does not match is marked filtered without consuming
+retries; if any channel fails the notification is retried until the attempt cap
+(at-least-once delivery, so already successful channels may receive duplicates).
+Webhook delivery resolves once, blocks non-public addresses, pins the validated
+IP for the connection, disables redirects/proxy env and sends
+`X-DiffMind-Signature`.
+
+## Scheduler advisory lock and tracing
+
+`run_scheduler()` acquires a PostgreSQL session-level advisory lock
+(`pg_try_advisory_lock(727001001)`) before dispatching so only one scheduler
+replica dispatches at a time; the lock is released in a `finally` block and on
+connection loss. When `OTEL_TRACES_ENABLED=true`, the worker and API configure
+an OTLP/HTTP tracer provider and instrument SQLAlchemy/HTTPX (API also
+instrumented FastAPI).
+
 ## Redis locks
 
 `diffmind_worker/lock.py` implements a token-based `SET key token NX EX ttl` lock
@@ -70,7 +88,8 @@ in order:
    `next_attempt_at = now + NOTIFICATION_RETRY_BASE_SECONDS`; `send_notification`
    tasks are published.
 3. **`dispatch_pending_digests`** — for every user in daily/weekly digest mode
-   with a linked Telegram account, create a digest row when a period is due
+   with a linked Telegram account, verified email notifications or webhook,
+   create a digest row when a period is due
    (idempotent per `(user_id, period_date)`), then claim pending digests with
    attempts left and `next_attempt_at <= now` (up to 50) and publish
    `send_digest`.

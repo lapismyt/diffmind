@@ -38,7 +38,8 @@ Routes are defined in `frontend/src/App.tsx`:
 | --- | --- | --- |
 | `/` | Dashboard (or Auth screen when signed out) | Trackers, filters, bulk actions, Telegram linking |
 | `/pages/:pageId` | Page detail | History, diff viewer, comparison settings, tags, AI |
-| `/settings` | Account settings | Time zone, notifications, password, 2FA, sessions, danger zone |
+| `/activity` | Activity feed | Cross-page change history and global "Ask AI" |
+| `/settings` | Account settings | Time zone, notifications (Telegram/email/webhook), password, 2FA, passkeys, trusted devices, sessions, security audit log, danger zone |
 | `/forgot-password` | Password reset request | Rendered without the app shell; link only shown if feature enabled |
 | `/reset-password?token=...` | Choose new password | Public, token from email link |
 | `/verify-email?token=...` | Email verification | Public, calls `POST /auth/verify-email` on mount |
@@ -49,8 +50,16 @@ pending a centered "Loading..." auth card with `role="status"` is shown. When it
 resolves without a token, `AuthPage` is rendered for any route (the public
 `/verify-email`, `/forgot-password` and `/reset-password` paths are handled
 before this check). Authenticated layout (`Shell`) shows a skip link, top bar
-with brand, **Dashboard** / **Settings** navigation, the user's email pill and
-**Log out**.
+with brand, **Dashboard** / **Activity** / **Settings** navigation, the user's
+email pill and **Log out**. Components are split into focused cards and sections
+(`NotificationSettingsCard`, `PasskeySettingsCard`, `SecurityAuditCards`,
+`BookmarkImport`, `SelectorPreview`, `PageCreateForm`, `PagesSection`,
+`TelegramCard`, `PageDetailsCard`, `ComparisonSettingsCard`, `PageTagsCard`,
+`TagManager`, `FolderManager`, `DiffView`) and shared formatters live in
+`format.ts`.
+Bookmark import and selector preview are available from the dashboard/page
+detail; passkey sign-in is offered on the auth screen and passkey management in
+settings.
 
 When the token becomes null (logout, failed refresh, 401 handling), the React
 Query cache is cleared so data from a previous account never flashes after a
