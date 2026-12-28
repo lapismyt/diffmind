@@ -1,3 +1,5 @@
+import asyncio
+import json
 from datetime import UTC, datetime, time, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -6,6 +8,7 @@ import httpx
 import pytest
 from diffmind_api.main import app
 from diffmind_api.settings import settings as api_settings
+from diffmind_api.totp import decrypt_secret, encrypt_secret
 from diffmind_core.db import Change, NotificationDigest, Snapshot, TrackedPage, User
 from diffmind_worker import scheduler as scheduler_module
 from diffmind_worker import tasks
@@ -57,6 +60,9 @@ async def test_notification_settings_defaults_and_partial_update(client):
         "quiet_hours_start": None,
         "quiet_hours_end": None,
         "timezone": "UTC",
+        "email_notifications_enabled": False,
+        "webhook_url": None,
+        "webhook_secret": None,
     }
 
     updated = await client.patch(
@@ -78,6 +84,9 @@ async def test_notification_settings_defaults_and_partial_update(client):
         "quiet_hours_start": "22:30",
         "quiet_hours_end": "08:00",
         "timezone": "UTC",
+        "email_notifications_enabled": False,
+        "webhook_url": None,
+        "webhook_secret": None,
     }
 
     partial = await client.patch(
@@ -187,6 +196,13 @@ async def seed_change(
     quiet_hours_start: time | None = None,
     quiet_hours_end: time | None = None,
     next_attempt_at: datetime | None = None,
+    email_notifications_enabled: bool = False,
+    webhook_url: str | None = None,
+    webhook_secret: str | None = None,
+    email_verified: bool = False,
+    alert_condition: dict[str, Any] | None = None,
+    diff: str = "-old\n+new",
+    summary: str | None = "Summary",
 ) -> tuple[int, int]:
     async with async_session_maker() as session, session.begin():
         user = User(
@@ -199,6 +215,10 @@ async def seed_change(
             digest_weekday=digest_weekday,
             quiet_hours_start=quiet_hours_start,
             quiet_hours_end=quiet_hours_end,
+            email_notifications_enabled=email_notifications_enabled,
+            webhook_url=webhook_url,
+            webhook_secret=(encrypt_secret(webhook_secret) if webhook_secret else None),
+            email_verified_at=datetime.now(UTC) if email_verified else None,
         )
         session.add(user)
         await session.flush()
@@ -207,6 +227,7 @@ async def seed_change(
             url="https://example.com/notifications",
             interval_seconds=3600,
             next_check_at=datetime.now(UTC),
+            alert_condition=alert_condition,
         )
         session.add(page)
         await session.flush()
@@ -226,8 +247,8 @@ async def seed_change(
             page_id=page.id,
             old_snapshot_id=old.id,
             new_snapshot_id=new.id,
-            diff="-old\n+new",
-            summary="Summary",
+            diff=diff,
+            summary=summary,
             notification_next_attempt_at=next_attempt_at,
         )
         session.add(change)
@@ -739,11 +760,20 @@ async def test_internal_bot_settings_and_page_mute_endpoints(client):
     ).json()
 
     internal = {"X-Internal-Token": api_settings.internal_token}
+    await client.patch(
+        "/users/me/notifications",
+        headers=headers,
+        json={"webhook_url": "https://example.com/internal-hook"},
+    )
     settings_response = await client.get(
         "/internal/telegram/424242/settings", headers=internal
     )
     assert settings_response.status_code == 200, settings_response.text
     assert settings_response.json()["mode"] == "instant"
+    assert settings_response.json()["webhook_url"] == (
+        "https://example.com/internal-hook"
+    )
+    assert settings_response.json()["webhook_secret"] is None
 
     wrong_owner = await client.patch(
         f"/internal/telegram/424242/pages/{other_page['id']}/notifications",
@@ -869,3 +899,314 @@ async def test_send_digest_ignores_changes_muted_after_creation(monkeypatch):
         assert digest is not None
         assert digest.status == "empty"
         assert digest.change_ids == [change_id]
+
+
+@pytest.mark.asyncio
+async def test_notification_settings_email_and_webhook_channels(client):
+    headers = await register_and_login(client, "channels@example.com")
+    me = await client.get("/users/me", headers=headers)
+    user_id = me.json()["id"]
+    async with async_session_maker() as session, session.begin():
+        user = await session.get(User, user_id)
+        assert user is not None
+        user.email_verified_at = None
+        user.email_notifications_enabled = False
+
+    unverified = await client.patch(
+        "/users/me/notifications",
+        headers=headers,
+        json={"email_notifications_enabled": True},
+    )
+    assert unverified.status_code == 409
+
+    invalid_webhook = await client.patch(
+        "/users/me/notifications",
+        headers=headers,
+        json={"webhook_url": "ftp://example.com/hook"},
+    )
+    assert invalid_webhook.status_code == 422
+    private_credentials = await client.patch(
+        "/users/me/notifications",
+        headers=headers,
+        json={"webhook_url": "https://user:pass@example.com/hook"},
+    )
+    assert private_credentials.status_code == 422
+
+    async with async_session_maker() as session, session.begin():
+        user = await session.get(User, user_id)
+        assert user is not None
+        user.email_verified_at = datetime.now(UTC)
+
+    enabled = await client.patch(
+        "/users/me/notifications",
+        headers=headers,
+        json={
+            "email_notifications_enabled": True,
+            "webhook_url": "https://example.com/hooks/diffmind",
+        },
+    )
+    assert enabled.status_code == 200, enabled.text
+    body = enabled.json()
+    assert body["email_notifications_enabled"] is True
+    assert body["webhook_url"] == "https://example.com/hooks/diffmind"
+    assert body["webhook_secret"]
+    secret = body["webhook_secret"]
+
+    async with async_session_maker() as session:
+        stored_user = await session.get(User, user_id)
+        assert stored_user is not None
+        assert stored_user.webhook_secret
+        assert stored_user.webhook_secret != secret
+        assert decrypt_secret(stored_user.webhook_secret) == secret
+
+    fetched = await client.get("/users/me/notifications", headers=headers)
+    assert fetched.status_code == 200
+    assert fetched.json()["webhook_secret"] is None
+    assert fetched.json()["webhook_url"] == "https://example.com/hooks/diffmind"
+
+    kept = await client.patch(
+        "/users/me/notifications",
+        headers=headers,
+        json={"webhook_url": "https://example.com/hooks/other"},
+    )
+    assert kept.status_code == 200
+    assert kept.json()["webhook_secret"] is None
+
+    cleared = await client.patch(
+        "/users/me/notifications",
+        headers=headers,
+        json={"webhook_url": None, "email_notifications_enabled": False},
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["webhook_url"] is None
+    assert cleared.json()["webhook_secret"] is None
+    assert cleared.json()["email_notifications_enabled"] is False
+    async with async_session_maker() as session:
+        cleared_user = await session.get(User, user_id)
+        assert cleared_user is not None
+        assert cleared_user.webhook_secret is None
+
+
+@pytest.mark.asyncio
+async def test_alert_condition_api_validation_and_worker_filtering(client, monkeypatch):
+    headers = await register_and_login(client, "alerts@example.com")
+    created = await client.post(
+        "/pages",
+        headers=headers,
+        json={
+            "url": "https://example.com/alert",
+            "alert_condition": {"mode": "contains", "value": "price"},
+        },
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["alert_condition"] == {
+        "mode": "contains",
+        "value": "price",
+    }
+    page_id = created.json()["id"]
+
+    invalid = await client.patch(
+        f"/pages/{page_id}",
+        headers=headers,
+        json={"alert_condition": {"mode": "regex", "value": "("}},
+    )
+    assert invalid.status_code == 422
+    updated = await client.patch(
+        f"/pages/{page_id}",
+        headers=headers,
+        json={"alert_condition": {"mode": "regex", "value": "price:\\s+\\d+"}},
+    )
+    assert updated.status_code == 200, updated.text
+    cleared = await client.patch(
+        f"/pages/{page_id}", headers=headers, json={"alert_condition": None}
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["alert_condition"] is None
+
+    change_id, _ = await seed_change(
+        email="alert-filter@example.com",
+        tg_id=777,
+        alert_condition={"mode": "contains", "value": "urgent"},
+        diff="-old\n+new",
+        summary="Nothing important here",
+    )
+    monkeypatch.setattr(worker_settings, "telegram_bot_token", "123456:fake-token")
+
+    class FailingBot:
+        def __init__(self, token: str) -> None:
+            self.session = self
+
+        async def close(self) -> None:
+            return None
+
+        async def send_message(self, **kwargs):
+            raise AssertionError("notification should be filtered")
+
+    monkeypatch.setattr(tasks, "Bot", FailingBot)
+    await tasks.send_notification.original_func(change_id)
+    async with async_session_maker() as session:
+        change = await session.get(Change, change_id)
+        assert change is not None
+        assert change.notified_at is not None
+        assert change.notification_error is None
+
+    matching_id, _ = await seed_change(
+        email="alert-match@example.com",
+        tg_id=778,
+        alert_condition={"mode": "regex", "value": "price:\\s+\\d+"},
+        diff="+price: 123",
+        summary=None,
+    )
+    sent: list[dict[str, Any]] = []
+
+    class WorkingBot:
+        def __init__(self, token: str) -> None:
+            self.session = self
+
+        async def close(self) -> None:
+            return None
+
+        async def send_message(self, **kwargs):
+            sent.append(kwargs)
+
+    monkeypatch.setattr(tasks, "Bot", WorkingBot)
+    await tasks.send_notification.original_func(matching_id)
+    assert len(sent) == 1
+    async with async_session_maker() as session:
+        matched = await session.get(Change, matching_id)
+        assert matched is not None
+        assert matched.notified_at is not None
+
+
+@pytest.mark.asyncio
+async def test_email_notification_channel(fake_smtp):
+    change_id, _ = await seed_change(
+        email="email-channel@example.com",
+        tg_id=None,
+        email_notifications_enabled=True,
+        email_verified=True,
+        diff="+Price: 42",
+        summary="Price increased",
+    )
+    await tasks.send_notification.original_func(change_id)
+    assert len(fake_smtp["messages"]) == 1
+    raw = fake_smtp["messages"][0].decode(errors="replace")
+    assert "email-channel@example.com" in raw
+    assert "Page changed" in raw
+    async with async_session_maker() as session:
+        change = await session.get(Change, change_id)
+        assert change is not None
+        assert change.notified_at is not None
+        assert change.notification_error is None
+
+
+@pytest.mark.asyncio
+async def test_webhook_notification_channel_signing_and_ssrf(monkeypatch):
+    received: list[bytes] = []
+
+    async def handle(
+        reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        request = await reader.readuntil(b"\r\n\r\n")
+        headers = request.decode(errors="replace")
+        content_length = 0
+        for line in headers.split("\r\n"):
+            if line.lower().startswith("content-length:"):
+                content_length = int(line.split(":", 1)[1].strip())
+        body = await reader.readexactly(content_length)
+        received.append(body)
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+        await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    url = f"http://127.0.0.1:{port}/hook"
+    try:
+        change_id, _ = await seed_change(
+            email="webhook@example.com",
+            tg_id=None,
+            webhook_url=url,
+            webhook_secret="hook-secret",
+        )
+        # Default blocks private targets.
+        await tasks.send_notification.original_func(change_id)
+        async with async_session_maker() as session:
+            blocked = await session.get(Change, change_id)
+            assert blocked is not None
+            assert blocked.notified_at is None
+            assert "non-public" in (blocked.notification_error or "")
+        assert received == []
+
+        monkeypatch.setattr(worker_settings, "webhook_allow_private_networks", True)
+        await tasks.send_notification.original_func(change_id)
+        assert len(received) == 1
+        payload = json.loads(received[0])
+        assert payload["event"] == "change.detected"
+        assert payload["page_id"] > 0
+        assert "Price" in payload["diff"] or "Summary" in payload["summary"]
+        async with async_session_maker() as session:
+            delivered = await session.get(Change, change_id)
+            assert delivered is not None
+            assert delivered.notified_at is not None
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+def test_webhook_signature_is_hmac_sha256():
+    from diffmind_worker.webhook import sign_webhook
+
+    body = b'{"event":"change.detected"}'
+    assert sign_webhook(body, "") == ""
+    signature = sign_webhook(body, "secret")
+    assert signature.startswith("sha256=")
+    assert len(signature) == len("sha256=") + 64
+
+
+@pytest.mark.asyncio
+async def test_partial_channel_failure_is_retried(monkeypatch):
+    sent: list[dict[str, Any]] = []
+
+    class WorkingBot:
+        def __init__(self, token: str) -> None:
+            self.session = self
+
+        async def close(self) -> None:
+            return None
+
+        async def send_message(self, **kwargs):
+            sent.append(kwargs)
+
+    monkeypatch.setattr(tasks, "Bot", WorkingBot)
+    monkeypatch.setattr(worker_settings, "telegram_bot_token", "123456:fake-token")
+    change_id, _ = await seed_change(
+        email="partial@example.com",
+        tg_id=123456,
+        webhook_url="http://127.0.0.1:9/hook",
+        webhook_secret="hook-secret",
+    )
+    await tasks.send_notification.original_func(change_id)
+    assert len(sent) == 1
+    async with async_session_maker() as session:
+        change = await session.get(Change, change_id)
+        assert change is not None
+        assert change.notified_at is None
+        assert change.notification_attempts == 1
+        assert "Webhook" in (change.notification_error or "")
+        assert change.notification_next_attempt_at is not None
+
+
+def test_change_email_subject_strips_header_breaks():
+    message = tasks._change_email(
+        recipient="user@example.com",
+        title="Title\r\nBcc: evil@example.com",
+        page_url="https://example.com/pages/1",
+        page_id=1,
+        summary=None,
+        diff="+new",
+    )
+    assert "\r" not in message["Subject"]
+    assert "\n" not in message["Subject"]
+    assert "Bcc: evil@example.com" in message["Subject"]

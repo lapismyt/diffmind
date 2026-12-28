@@ -16,7 +16,13 @@ from diffmind_worker.settings import settings as worker_settings
 from sqlalchemy import func, select, update
 
 
-async def create_page(*, ignore_patterns: list[str] | None = None) -> tuple[int, int]:
+async def create_page(
+    *,
+    ignore_patterns: list[str] | None = None,
+    wait_for_selector: str | None = None,
+    wait_after_load_ms: int = 0,
+    scroll_page: bool = False,
+) -> tuple[int, int]:
     async with async_session_maker() as session, session.begin():
         user = User(
             email=f"worker-{secrets.token_hex(4)}@example.com", password_hash="unused"
@@ -28,6 +34,9 @@ async def create_page(*, ignore_patterns: list[str] | None = None) -> tuple[int,
             url="https://example.com/product",
             selector="#content",
             ignore_patterns=ignore_patterns or [],
+            wait_for_selector=wait_for_selector,
+            wait_after_load_ms=wait_after_load_ms,
+            scroll_page=scroll_page,
             interval_seconds=3600,
             next_check_at=datetime.now(UTC),
         )
@@ -112,6 +121,9 @@ async def test_check_pipeline_ignore_patterns_summary_and_no_duplicate_changes(
     assert first_call["selector"] == "#content"
     assert first_call["ignore_patterns"] == ["^Updated:"]
     assert first_call["previous_content"] is None
+    assert first_call["wait_for_selector"] is None
+    assert first_call["wait_after_load_ms"] == 0
+    assert first_call["scroll_page"] is False
     assert await count_rows(Snapshot, page_id) == 1
     assert await count_rows(Change, page_id) == 0
 
@@ -556,3 +568,17 @@ async def test_send_password_reset_email_for_verified_user(fake_smtp):
         assert message is not None
         assert message.sent_at is not None
         assert message.payload == {}
+
+
+@pytest.mark.asyncio
+async def test_check_pipeline_sends_render_options_to_scraper(fake_services):
+    page_id, _ = await create_page(
+        wait_for_selector=".ready",
+        wait_after_load_ms=2500,
+        scroll_page=True,
+    )
+    await run_check(page_id)
+    call = fake_services["calls"][-1]
+    assert call["wait_for_selector"] == ".ready"
+    assert call["wait_after_load_ms"] == 2500
+    assert call["scroll_page"] is True

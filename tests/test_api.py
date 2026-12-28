@@ -53,12 +53,25 @@ async def test_page_ignore_patterns_validation_and_paused_check(client):
     )
     assert invalid.status_code == 422
 
+    too_long_wait = await client.post(
+        "/pages",
+        headers=headers,
+        json={
+            "url": "https://example.com/news",
+            "wait_after_load_ms": 20000,
+        },
+    )
+    assert too_long_wait.status_code == 422
+
     created = await client.post(
         "/pages",
         headers=headers,
         json={
             "url": "https://example.com/news",
             "selector": " #main ",
+            "wait_for_selector": " .ready ",
+            "wait_after_load_ms": 1500,
+            "scroll_page": True,
             "ignore_patterns": [
                 " ^Updated: ",
                 "",
@@ -72,6 +85,9 @@ async def test_page_ignore_patterns_validation_and_paused_check(client):
     page = created.json()
     page_id = page["id"]
     assert page["selector"] == "#main"
+    assert page["wait_for_selector"] == ".ready"
+    assert page["wait_after_load_ms"] == 1500
+    assert page["scroll_page"] is True
     assert page["ignore_patterns"] == ["^Updated:", "\\d{4}-\\d{2}-\\d{2}"]
     assert page["is_active"] is True
 
@@ -91,6 +107,26 @@ async def test_page_ignore_patterns_validation_and_paused_check(client):
     assert updated.status_code == 200, updated.text
     assert updated.json()["selector"] == ".content"
     assert updated.json()["ignore_patterns"] == ["^Ad:"]
+
+    render_update = await client.patch(
+        f"/pages/{page_id}",
+        headers=headers,
+        json={
+            "wait_for_selector": None,
+            "wait_after_load_ms": 0,
+            "scroll_page": False,
+        },
+    )
+    assert render_update.status_code == 200, render_update.text
+    assert render_update.json()["wait_for_selector"] is None
+    assert render_update.json()["wait_after_load_ms"] == 0
+    assert render_update.json()["scroll_page"] is False
+    bad_render = await client.patch(
+        f"/pages/{page_id}",
+        headers=headers,
+        json={"wait_after_load_ms": 15001},
+    )
+    assert bad_render.status_code == 422
 
     bad_update = await client.patch(
         f"/pages/{page_id}", headers=headers, json={"ignore_patterns": ["("]}

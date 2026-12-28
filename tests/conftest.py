@@ -31,7 +31,9 @@ async def clean_state():
     statement = text(
         "TRUNCATE TABLE users, folders, tracked_pages, snapshots, changes, "
         "email_messages, notification_digests, tags, page_tags, refresh_sessions, "
-        "recovery_codes, change_embeddings RESTART IDENTITY CASCADE"
+        "recovery_codes, change_embeddings, trusted_devices, audit_events, "
+        "webauthn_credentials "
+        "RESTART IDENTITY CASCADE"
     )
     async with async_engine.begin() as connection:
         await connection.execute(statement)
@@ -53,6 +55,7 @@ def fake_services(monkeypatch):
         "embedding_fail": False,
         "delay": 0.0,
         "fail_status": None,
+        "fail_code": None,
         "llm_fail": False,
     }
 
@@ -81,9 +84,10 @@ def fake_services(monkeypatch):
 
                     time.sleep(state["delay"])
                 if state["fail_status"]:
-                    self._send_json(
-                        state["fail_status"], {"error": {"message": "boom"}}
-                    )
+                    error = {"message": "boom"}
+                    if state.get("fail_code"):
+                        error["code"] = state["fail_code"]
+                    self._send_json(state["fail_status"], {"error": error})
                     return
 
                 patterns = [
@@ -127,16 +131,16 @@ def fake_services(monkeypatch):
                 if isinstance(inputs, str):
                     inputs = [inputs]
                 vectors = []
-                for index, text in enumerate(inputs or []):
+                for text in inputs or []:
                     lowered = str(text).lower()
-                    vectors.append(
-                        [
-                            1.0 if "price" in lowered else 0.0,
-                            1.0 if "title" in lowered else 0.0,
-                            1.0 if "stock" in lowered else 0.0,
-                            0.1,
-                        ]
-                    )
+                    vector = [
+                        1.0 if "price" in lowered else 0.0,
+                        1.0 if "title" in lowered else 0.0,
+                        1.0 if "stock" in lowered else 0.0,
+                        0.1,
+                    ]
+                    vector.extend([0.0] * (1536 - len(vector)))
+                    vectors.append(vector)
                 self._send_json(
                     200,
                     {
@@ -175,6 +179,7 @@ def fake_services(monkeypatch):
     base_url = f"http://127.0.0.1:{server.server_port}"
 
     monkeypatch.setattr(worker_settings, "scraper_url", base_url)
+    monkeypatch.setattr(api_settings, "scraper_url", base_url)
     monkeypatch.setattr(worker_settings, "llm_base_url", f"{base_url}/v1")
     monkeypatch.setattr(worker_settings, "llm_api_key", "test-key")
     monkeypatch.setattr(worker_settings, "llm_model", "fake-model")

@@ -267,3 +267,84 @@ async def test_change_history_rejects_bad_cursors_limits_and_foreign_pages(clien
     assert (
         await client.get("/pages/999999/changes", headers=headers)
     ).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_global_change_feed_paginates_and_is_scoped_to_user(client):
+    headers = await register_and_login(client, "global-feed@example.com")
+    other = await register_and_login(client, "global-feed-other@example.com")
+    first_page = await create_page(client, headers, "https://example.com/first")
+    second_page = await create_page(client, headers, "https://example.com/second")
+    other_page = await create_page(client, other, "https://example.com/other")
+    base = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
+    first = await seed_changes(
+        first_page, [base + timedelta(minutes=index) for index in range(3)]
+    )
+    second = await seed_changes(
+        second_page, [base + timedelta(minutes=10 + index) for index in range(2)]
+    )
+    await seed_changes(other_page, [base + timedelta(hours=1)])
+    expected = [
+        change.id
+        for change in sorted(
+            [*first, *second],
+            key=lambda item: (item.created_at, item.id),
+            reverse=True,
+        )
+    ]
+
+    collected: list[int] = []
+    titles: dict[int, tuple[str | None, str | None]] = {}
+    cursor: str | None = None
+    while True:
+        params: dict[str, Any] = {"limit": 2}
+        if cursor:
+            params["before"] = cursor
+        response = await client.get("/changes", headers=headers, params=params)
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        for item in payload["items"]:
+            collected.append(item["id"])
+            titles[item["page_id"]] = (item["page_title"], item["page_url"])
+        cursor = cast("str | None", payload["next_cursor"])
+        if cursor is None:
+            break
+
+    assert collected == expected
+    assert titles[first_page] == (
+        "https://example.com/first",
+        "https://example.com/first",
+    )
+    assert titles[second_page][1] == "https://example.com/second"
+
+    bad = await client.get(
+        "/changes", headers=headers, params={"before": "not-a-cursor"}
+    )
+    assert bad.status_code == 400
+    assert bad.json()["detail"] == "Invalid change cursor"
+
+
+@pytest.mark.asyncio
+async def test_global_ask_uses_changes_from_multiple_pages(client, fake_services):
+    headers = await register_and_login(client, "global-ask@example.com")
+    other = await register_and_login(client, "global-ask-other@example.com")
+    first_page = await create_page(client, headers, "https://example.com/price-page")
+    second_page = await create_page(client, headers, "https://example.com/stock-page")
+    other_page = await create_page(client, other, "https://example.com/secret-page")
+    base = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+    await seed_changes(first_page, [base])
+    await seed_changes(second_page, [base + timedelta(minutes=5)])
+    await seed_changes(other_page, [base + timedelta(minutes=10)])
+
+    response = await client.post(
+        "/ask",
+        headers=headers,
+        json={"question": "What changed across my pages?"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json() == {"answer": "Fake answer."}
+    assert fake_services["llm_calls"]
+    user_message = fake_services["llm_calls"][-1]["messages"][1]["content"]
+    assert "https://example.com/price-page" in user_message
+    assert "https://example.com/stock-page" in user_message
+    assert "https://example.com/secret-page" not in user_message

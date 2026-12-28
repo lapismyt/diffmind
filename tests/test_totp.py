@@ -348,3 +348,95 @@ async def test_totp_login_rate_limit(client, monkeypatch):
         json={"challenge_token": challenge_token, "code": code_at(secret, 0)},
     )
     assert limited.status_code == 429
+
+
+@pytest.mark.asyncio
+async def test_trusted_device_skips_2fa_and_password_change_revokes_it(client):
+    email = "trusted-device@example.com"
+    headers, _ = await register_and_login(client, email)
+    secret, _ = await setup_and_enable(client, headers)
+
+    client.cookies.clear()
+    challenge = await password_login(client, email)
+    assert challenge.status_code == 202
+    challenge_token = challenge.json()["challenge_token"]
+    verified = await client.post(
+        "/auth/login/2fa",
+        json={
+            "challenge_token": challenge_token,
+            "code": code_at(secret, 0),
+            "trust_device": True,
+        },
+    )
+    assert verified.status_code == 200, verified.text
+    trusted_cookie = client.cookies.get("diffmind_trusted_device")
+    assert trusted_cookie
+
+    from diffmind_core.db import TrustedDevice
+
+    async with async_session_maker() as session:
+        devices = (await session.execute(select(TrustedDevice))).scalars().all()
+    assert len(devices) == 1
+    assert devices[0].token_hash != trusted_cookie
+    assert trusted_cookie not in devices[0].token_hash
+
+    # A later login with the trusted cookie skips the 2FA challenge.
+    client.cookies.delete("diffmind_refresh")
+    second_login = await password_login(client, email)
+    assert second_login.status_code == 200, second_login.text
+    assert "access_token" in second_login.json()
+    access_token = second_login.json()["access_token"]
+    new_headers = {"Authorization": f"Bearer {access_token}"}
+
+    listed = await client.get("/auth/2fa/trusted-devices", headers=new_headers)
+    assert listed.status_code == 200, listed.text
+    assert len(listed.json()) == 1
+    assert listed.json()[0]["user_agent"] is not None
+
+    changed = await client.post(
+        "/auth/password/change",
+        headers=new_headers,
+        json={
+            "current_password": "password123",
+            "new_password": "new-password-123",
+        },
+    )
+    assert changed.status_code == 204, changed.text
+    assert client.cookies.get("diffmind_trusted_device") is None
+    async with async_session_maker() as session:
+        remaining = (await session.execute(select(TrustedDevice))).scalars().all()
+    assert remaining == []
+
+    client.cookies.clear()
+    challenge_again = await password_login(client, email, "new-password-123")
+    assert challenge_again.status_code == 202
+
+
+@pytest.mark.asyncio
+async def test_revoke_trusted_devices_endpoint(client):
+    email = "revoke-trusted@example.com"
+    headers, _ = await register_and_login(client, email)
+    secret, _ = await setup_and_enable(client, headers)
+    client.cookies.clear()
+    challenge = await password_login(client, email)
+    verified = await client.post(
+        "/auth/login/2fa",
+        json={
+            "challenge_token": challenge.json()["challenge_token"],
+            "code": code_at(secret, 0),
+            "trust_device": True,
+        },
+    )
+    assert verified.status_code == 200, verified.text
+    access_headers = {"Authorization": f"Bearer {verified.json()['access_token']}"}
+    assert client.cookies.get("diffmind_trusted_device") is not None
+
+    revoked = await client.delete("/auth/2fa/trusted-devices", headers=access_headers)
+    assert revoked.status_code == 204
+    assert client.cookies.get("diffmind_trusted_device") is None
+    listed = await client.get("/auth/2fa/trusted-devices", headers=access_headers)
+    assert listed.json() == []
+
+    client.cookies.delete("diffmind_refresh")
+    challenge_again = await password_login(client, email)
+    assert challenge_again.status_code == 202
