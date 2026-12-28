@@ -11,6 +11,7 @@ import {
 } from "react-router-dom";
 import { api, getToken, refreshAccessToken, setToken } from "./api";
 import BrandMark from "./components/BrandMark";
+import ActivityPage from "./pages/ActivityPage";
 import AuthPage from "./pages/AuthPage";
 import DashboardPage from "./pages/DashboardPage";
 import ForgotPasswordPage from "./pages/ForgotPasswordPage";
@@ -22,6 +23,7 @@ import type { User } from "./types";
 
 function routeTitle(pathname: string): string {
   if (pathname === "/") return "Dashboard";
+  if (pathname === "/activity") return "Activity";
   if (pathname.startsWith("/pages/")) return "Page history";
   if (pathname === "/settings") return "Settings";
   if (pathname === "/forgot-password") return "Reset password";
@@ -72,6 +74,12 @@ function Shell() {
               className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}
             >
               Dashboard
+            </NavLink>
+            <NavLink
+              to="/activity"
+              className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}
+            >
+              Activity
             </NavLink>
             <NavLink
               to="/settings"
@@ -185,6 +193,7 @@ export default function App() {
       <Routes>
         <Route element={<Shell />}>
           <Route path="/" element={<DashboardPage />} />
+          <Route path="/activity" element={<ActivityPage />} />
           <Route path="/pages/:pageId" element={<PageDetailPage />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />

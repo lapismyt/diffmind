@@ -4,7 +4,12 @@ import { ApiError, api, errorMessage } from "../api";
 import BrandMark from "../components/BrandMark";
 import { SpinnerIcon } from "../components/Icons";
 import PasswordInput from "../components/PasswordInput";
-import type { TwoFactorChallenge, User } from "../types";
+import type {
+  PasskeyLoginOptions,
+  TwoFactorChallenge,
+  User,
+} from "../types";
+import { getPasskeyAssertion, passkeysSupported } from "../webauthn";
 import { useFeatures } from "../useFeatures";
 
 interface Props {
@@ -40,6 +45,34 @@ export default function AuthPage({ onAuthed }: Props) {
       return;
     }
     onAuthed(result.access_token);
+  }
+
+  async function loginWithPasskey() {
+    setError(null);
+    setInfo(null);
+    setLoading(true);
+    try {
+      const options = await api<PasskeyLoginOptions>(
+        "/auth/passkeys/login/options",
+        {
+          method: "POST",
+          body: JSON.stringify({ email }),
+        },
+      );
+      const credential = await getPasskeyAssertion(options);
+      const result = await api<{ access_token: string }>(
+        "/auth/passkeys/login/verify",
+        {
+          method: "POST",
+          body: JSON.stringify({ credential }),
+        },
+      );
+      onAuthed(result.access_token);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setLoading(false);
+    }
   }
 
   async function verifyCode(event: FormEvent) {
@@ -291,6 +324,17 @@ export default function AuthPage({ onAuthed }: Props) {
             <Link className="btn btn-ghost" to="/forgot-password">
               Forgot password?
             </Link>
+          ) : null}
+          {mode === "login" && passkeysSupported() ? (
+            <button
+              className="btn"
+              type="button"
+              onClick={loginWithPasskey}
+              disabled={loading || !email}
+              title={!email ? "Enter your email first" : undefined}
+            >
+              Sign in with a passkey
+            </button>
           ) : null}
           {needsVerification ? (
             <button

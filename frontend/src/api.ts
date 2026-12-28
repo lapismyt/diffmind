@@ -67,6 +67,7 @@ const NO_REFRESH_PATHS = [
   "/auth/register",
   "/auth/refresh",
   "/auth/logout",
+  "/auth/passkeys/login",
   "/auth/verify-email",
   "/auth/password/forgot",
   "/auth/password/reset",

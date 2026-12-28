@@ -417,6 +417,7 @@ input[type="checkbox"] {
   accent-color: var(--accent);
 }
 
+.checkbox-label,
 .checkbox-row {
   display: inline-flex;
   align-items: center;
@@ -426,7 +427,8 @@ input[type="checkbox"] {
   cursor: pointer;
 }
 
-.form .checkbox-row {
+.form .checkbox-label,
+.checkbox-row {
   flex-direction: row;
   align-items: center;
   font-weight: 500;
