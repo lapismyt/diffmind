@@ -85,9 +85,9 @@ async def revoke_session_by_token(
     db_session: AsyncSession,
     refresh_token: str | None,
     now: datetime | None = None,
-) -> None:
+) -> int | None:
     if not refresh_token:
-        return
+        return None
     now = now or datetime.now(UTC)
     result = await db_session.execute(
         select(RefreshSession)
@@ -95,8 +95,11 @@ async def revoke_session_by_token(
         .with_for_update()
     )
     session = result.scalar_one_or_none()
-    if session is not None and session.revoked_at is None:
+    if session is None:
+        return None
+    if session.revoked_at is None:
         session.revoked_at = now
+    return session.user_id
 
 
 async def rotate_refresh_token(

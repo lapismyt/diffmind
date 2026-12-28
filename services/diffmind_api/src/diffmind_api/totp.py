@@ -49,7 +49,7 @@ def decrypt_secret(encrypted: str) -> str:
         return _fernet().decrypt(encrypted.encode()).decode()
     except InvalidToken as exc:
         raise TotpConfigurationError(
-            "Stored TOTP secret cannot be decrypted with the current key"
+            "Stored secret cannot be decrypted with the current key"
         ) from exc
 
 

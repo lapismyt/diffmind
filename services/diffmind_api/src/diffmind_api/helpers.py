@@ -9,16 +9,22 @@ from diffmind_core.db import (
     PageTag,
     Tag,
     TrackedPage,
+    User,
 )
 from diffmind_core.embeddings import EmbeddingError
-from diffmind_core.llm import MAX_CHANGES_FOR_QA, LLMError, answer_question
+from diffmind_core.llm import (
+    MAX_CHANGES_FOR_QA,
+    LLMError,
+    answer_question,
+    answer_question_across_pages,
+)
 from fastapi import HTTPException, status
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from diffmind_api.llm import get_embedding_client, get_llm_client
 from diffmind_api.metrics import LLM_DURATION, LLM_REQUESTS
-from diffmind_api.models import FolderBrief, PageOut, TagBrief
+from diffmind_api.models import AlertCondition, FolderBrief, PageOut, TagBrief
 
 logger = logging.getLogger(__name__)
 
@@ -42,12 +48,20 @@ def page_to_out(
         title=page.title,
         display_name=page.display_name,
         selector=page.selector,
+        wait_for_selector=page.wait_for_selector,
+        wait_after_load_ms=page.wait_after_load_ms,
+        scroll_page=bool(page.scroll_page),
         ignore_patterns=list(page.ignore_patterns or []),
         tags=tags or [],
         folder=folder,
         interval_seconds=page.interval_seconds,
         is_active=page.is_active,
         notify_enabled=bool(page.notify_enabled),
+        alert_condition=(
+            AlertCondition.model_validate(page.alert_condition)
+            if page.alert_condition
+            else None
+        ),
         next_check_at=iso(page.next_check_at),
         last_checked_at=iso(page.last_checked_at),
         last_status=page.last_status,
@@ -268,6 +282,102 @@ async def ask_page_question(
             client,
             page_title=page_title,
             url=page_url,
+            changes=history,
+            question=question,
+        )
+    except LLMError as exc:
+        LLM_REQUESTS.labels(operation="ask", status="error").inc()
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)
+        ) from exc
+    finally:
+        LLM_DURATION.labels(operation="ask").observe(time.perf_counter() - started)
+    LLM_REQUESTS.labels(operation="ask", status="ok").inc()
+    return answer
+
+
+async def _semantic_user_changes(
+    db_session: AsyncSession, user_id: int, question: str
+) -> list[tuple[Change, TrackedPage]]:
+    client = get_embedding_client()
+    if not client.configured:
+        return []
+    started = time.perf_counter()
+    try:
+        vectors = await client.embed([question])
+    except EmbeddingError as exc:
+        LLM_REQUESTS.labels(operation="embedding", status="error").inc()
+        logger.warning("Falling back to recent changes for user %s: %s", user_id, exc)
+        return []
+    finally:
+        LLM_DURATION.labels(operation="embedding").observe(
+            time.perf_counter() - started
+        )
+    LLM_REQUESTS.labels(operation="embedding", status="ok").inc()
+    result = await db_session.execute(
+        select(Change, TrackedPage)
+        .join(TrackedPage, TrackedPage.id == Change.page_id)
+        .join(ChangeEmbedding, ChangeEmbedding.change_id == Change.id)
+        .where(
+            TrackedPage.user_id == user_id,
+            ChangeEmbedding.model == (client.config.model or ""),
+        )
+        .order_by(ChangeEmbedding.embedding.cosine_distance(vectors[0]))
+        .limit(MAX_SEMANTIC_CHANGES)
+    )
+    return [(row[0], row[1]) for row in result.all()]
+
+
+async def _recent_user_changes(
+    db_session: AsyncSession, user_id: int, limit: int
+) -> list[tuple[Change, TrackedPage]]:
+    result = await db_session.execute(
+        select(Change, TrackedPage)
+        .join(TrackedPage, TrackedPage.id == Change.page_id)
+        .where(TrackedPage.user_id == user_id)
+        .order_by(Change.created_at.desc(), Change.id.desc())
+        .limit(limit)
+    )
+    return [(row[0], row[1]) for row in result.all()]
+
+
+async def ask_user_question(db_session: AsyncSession, user: User, question: str) -> str:
+    """Answer a question across all pages owned by the user."""
+    client = get_llm_client()
+    if not client.configured:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="AI features are not configured",
+        )
+    user_id = user.id
+    # Release the connection opened by the ownership lookup before external calls.
+    await db_session.commit()
+    semantic = await _semantic_user_changes(db_session, user_id, question)
+    recent = await _recent_user_changes(db_session, user_id, MAX_RECENT_CHANGES)
+    merged: dict[int, tuple[Change, TrackedPage]] = {
+        change.id: (change, page) for change, page in [*semantic, *recent]
+    }
+    rows = sorted(
+        merged.values(),
+        key=lambda item: (item[0].created_at, item[0].id),
+        reverse=True,
+    )[:MAX_CHANGES_FOR_QA]
+    history = [
+        (
+            page.display_name or page.title,
+            page.url,
+            change.created_at.isoformat(),
+            change.diff,
+            change.summary,
+        )
+        for change, page in rows
+    ]
+    await db_session.commit()
+
+    started = time.perf_counter()
+    try:
+        answer = await answer_question_across_pages(
+            client,
             changes=history,
             question=question,
         )

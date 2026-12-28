@@ -1,6 +1,6 @@
 import re
 from datetime import time
-from typing import Literal
+from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import (
@@ -11,6 +11,7 @@ from pydantic import (
     HttpUrl,
     SecretStr,
     field_validator,
+    model_validator,
 )
 
 
@@ -65,6 +66,9 @@ class NotificationSettingsOut(BaseModel):
     quiet_hours_start: str | None = None
     quiet_hours_end: str | None = None
     timezone: str
+    email_notifications_enabled: bool = False
+    webhook_url: str | None = None
+    webhook_secret: str | None = None
 
 
 class NotificationSettingsUpdate(BaseModel):
@@ -73,6 +77,27 @@ class NotificationSettingsUpdate(BaseModel):
     digest_weekday: int | None = Field(default=None, ge=0, le=6)
     quiet_hours_start: time | None = None
     quiet_hours_end: time | None = None
+    email_notifications_enabled: bool | None = None
+    webhook_url: str | None = Field(default=None, max_length=2048)
+
+    @field_validator("webhook_url")
+    @classmethod
+    def validate_webhook_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        from urllib.parse import urlsplit
+
+        parsed = urlsplit(cleaned)
+        if parsed.scheme not in ("http", "https"):
+            raise ValueError("Webhook URL must use http or https")
+        if not parsed.hostname:
+            raise ValueError("Webhook URL must include a host")
+        if parsed.username or parsed.password:
+            raise ValueError("Webhook URL must not include credentials")
+        return cleaned
 
 
 class SessionOut(BaseModel):
@@ -234,6 +259,25 @@ class TwoFactorChallengeResponse(BaseModel):
 class TwoFactorLoginRequest(BaseModel):
     challenge_token: str = Field(min_length=16, max_length=2048)
     code: SecretStr = Field(min_length=6, max_length=32)
+    trust_device: bool = False
+
+
+class TrustedDeviceOut(BaseModel):
+    id: int
+    user_agent: str | None = None
+    ip_address: str | None = None
+    created_at: str
+    last_used_at: str | None = None
+    expires_at: str
+
+
+class AuditEventOut(BaseModel):
+    id: int
+    event: str
+    created_at: str
+    ip_address: str | None = None
+    user_agent: str | None = None
+    details: dict[str, Any] = Field(default_factory=dict)
 
 
 class TwoFactorSetupResponse(BaseModel):
@@ -257,6 +301,67 @@ class TwoFactorDisableRequest(BaseModel):
 
 class RecoveryCodesResponse(BaseModel):
     recovery_codes: list[str]
+
+
+class WebAuthnCredentialResponse(BaseModel):
+    clientDataJSON: str = Field(max_length=8192)
+    attestationObject: str | None = Field(default=None, max_length=65536)
+    authenticatorData: str | None = Field(default=None, max_length=16384)
+    signature: str | None = Field(default=None, max_length=4096)
+    userHandle: str | None = Field(default=None, max_length=2048)
+    transports: list[str] = Field(default_factory=list)
+
+
+class WebAuthnCredentialPayload(BaseModel):
+    id: str = Field(min_length=1, max_length=1024)
+    rawId: str = Field(min_length=1, max_length=1024)
+    type: Literal["public-key"]
+    response: WebAuthnCredentialResponse
+
+
+class PasskeyRegisterRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    password: SecretStr
+    credential: WebAuthnCredentialPayload
+
+
+class PasskeyDeleteRequest(BaseModel):
+    password: SecretStr
+
+
+class PasskeyLoginOptionsRequest(BaseModel):
+    email: EmailStr
+
+
+class PasskeyLoginVerifyRequest(BaseModel):
+    credential: WebAuthnCredentialPayload
+
+
+class PasskeyOut(BaseModel):
+    id: int
+    name: str
+    created_at: str
+    last_used_at: str | None = None
+    transports: list[str] = Field(default_factory=list)
+
+
+class PasskeyRegistrationOptionsResponse(BaseModel):
+    challenge: str
+    rp: dict[str, str]
+    user: dict[str, str]
+    pubKeyCredParams: list[dict[str, str | int]]
+    timeout: int
+    attestation: str
+    authenticatorSelection: dict[str, str]
+    excludeCredentials: list[dict[str, object]]
+
+
+class PasskeyLoginOptionsResponse(BaseModel):
+    challenge: str
+    rpId: str
+    timeout: int
+    userVerification: str
+    allowCredentials: list[dict[str, object]]
 
 
 class ForgotPasswordRequest(BaseModel):
@@ -297,8 +402,10 @@ def _clean_ignore_patterns(patterns: list[str]) -> list[str]:
             )
         try:
             re.compile(pattern)
-        except re.error as exc:
-            raise ValueError(f"Invalid ignore regex '{pattern}': {exc}") from exc
+        except re.error:
+            raise ValueError(
+                "One or more ignore patterns are not valid regular expressions"
+            ) from None
         if pattern not in cleaned:
             cleaned.append(pattern)
     if len(cleaned) > MAX_IGNORE_PATTERNS:
@@ -313,20 +420,69 @@ def _clean_display_name(value: str | None) -> str | None:
     return name or None
 
 
+MAX_WAIT_AFTER_LOAD_MS = 15000
+
+
+def _clean_wait_for_selector(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    return cleaned or None
+
+
+AlertMode = Literal["contains", "not_contains", "regex"]
+
+
+class AlertCondition(BaseModel):
+    mode: AlertMode
+    value: str = Field(min_length=1, max_length=256)
+
+    @field_validator("value")
+    @classmethod
+    def validate_value(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Alert condition value cannot be empty")
+        return cleaned
+
+    @field_validator("mode")
+    @classmethod
+    def validate_regex_mode(cls, value: str) -> str:
+        return value
+
+    @model_validator(mode="after")
+    def validate_regex(self) -> AlertCondition:
+        if self.mode == "regex":
+            try:
+                re.compile(self.value)
+            except re.error:
+                raise ValueError("Regular expression is not valid") from None
+        return self
+
+
 class PageCreate(BaseModel):
     url: HttpUrl
     display_name: str | None = Field(default=None, max_length=200)
     selector: str | None = Field(default=None, max_length=512)
+    wait_for_selector: str | None = Field(default=None, max_length=512)
+    wait_after_load_ms: int = Field(default=0, ge=0, le=MAX_WAIT_AFTER_LOAD_MS)
+    scroll_page: bool = False
     ignore_patterns: list[str] = Field(default_factory=list)
     tag_ids: list[int] = Field(default_factory=list)
     folder_id: int | None = Field(default=None, ge=1)
     interval_seconds: int = Field(default=3600, ge=60, le=604800)
     notify_enabled: bool = True
+    alert_condition: AlertCondition | None = None
 
     @field_validator("display_name")
     @classmethod
     def validate_display_name(cls, value: str | None) -> str | None:
         return _clean_display_name(value)
+
+    @field_validator("wait_for_selector")
+    @classmethod
+    def validate_wait_for_selector(cls, value: str | None) -> str | None:
+        return _clean_wait_for_selector(value)
 
     @field_validator("ignore_patterns")
     @classmethod
@@ -342,17 +498,28 @@ class PageCreate(BaseModel):
 class PageUpdate(BaseModel):
     display_name: str | None = Field(default=None, max_length=200)
     selector: str | None = Field(default=None, max_length=512)
+    wait_for_selector: str | None = Field(default=None, max_length=512)
+    wait_after_load_ms: int | None = Field(
+        default=None, ge=0, le=MAX_WAIT_AFTER_LOAD_MS
+    )
+    scroll_page: bool | None = None
     ignore_patterns: list[str] | None = None
     tag_ids: list[int] | None = None
     folder_id: int | None = Field(default=None, ge=1)
     interval_seconds: int | None = Field(default=None, ge=60, le=604800)
     is_active: bool | None = None
     notify_enabled: bool | None = None
+    alert_condition: AlertCondition | None = None
 
     @field_validator("display_name")
     @classmethod
     def validate_display_name(cls, value: str | None) -> str | None:
         return _clean_display_name(value)
+
+    @field_validator("wait_for_selector")
+    @classmethod
+    def validate_wait_for_selector(cls, value: str | None) -> str | None:
+        return _clean_wait_for_selector(value)
 
     @field_validator("ignore_patterns")
     @classmethod
@@ -371,12 +538,16 @@ class PageOut(BaseModel):
     title: str | None = None
     display_name: str | None = None
     selector: str | None = None
+    wait_for_selector: str | None = None
+    wait_after_load_ms: int = 0
+    scroll_page: bool = False
     ignore_patterns: list[str] = Field(default_factory=list)
     tags: list[TagBrief] = Field(default_factory=list)
     folder: FolderBrief | None = None
     interval_seconds: int
     is_active: bool
     notify_enabled: bool = True
+    alert_condition: AlertCondition | None = None
     next_check_at: str | None = None
     last_checked_at: str | None = None
     last_status: str | None = None
@@ -435,6 +606,8 @@ class ChangeListItem(BaseModel):
     id: int
     page_id: int
     created_at: str
+    page_title: str | None = None
+    page_url: str | None = None
     summary: str | None = None
     notified_at: str | None = None
     diff_length: int = 0
@@ -485,3 +658,57 @@ class InternalLinkRequest(BaseModel):
 class InternalAskRequest(BaseModel):
     page_id: int
     question: str = Field(min_length=1, max_length=2000)
+
+
+MAX_IMPORT_URLS = 500
+
+
+class PageImportRequest(BaseModel):
+    urls: list[str] = Field(default_factory=list, max_length=MAX_IMPORT_URLS)
+    bookmarks_html: str | None = Field(default=None, max_length=2_000_000)
+    folder_id: int | None = Field(default=None, ge=1)
+    tag_ids: list[int] = Field(default_factory=list)
+    interval_seconds: int = Field(default=3600, ge=60, le=604800)
+    notify_enabled: bool = True
+
+    @field_validator("tag_ids")
+    @classmethod
+    def validate_tag_ids(cls, value: list[int]) -> list[int]:
+        return _clean_tag_ids(value)
+
+
+class PageImportSkipped(BaseModel):
+    url: str
+    reason: str
+
+
+class PageImportResponse(BaseModel):
+    created: list[PageOut] = Field(default_factory=list)
+    skipped: list[PageImportSkipped] = Field(default_factory=list)
+
+
+class PagePreviewRequest(BaseModel):
+    url: HttpUrl
+    selector: str | None = Field(default=None, max_length=512)
+    ignore_patterns: list[str] = Field(default_factory=list)
+    wait_for_selector: str | None = Field(default=None, max_length=512)
+    wait_after_load_ms: int = Field(default=0, ge=0, le=MAX_WAIT_AFTER_LOAD_MS)
+    scroll_page: bool = False
+
+    @field_validator("selector", "wait_for_selector")
+    @classmethod
+    def validate_selector(cls, value: str | None) -> str | None:
+        return _clean_wait_for_selector(value)
+
+    @field_validator("ignore_patterns")
+    @classmethod
+    def validate_ignore_patterns(cls, value: list[str]) -> list[str]:
+        return _clean_ignore_patterns(value)
+
+
+class PagePreviewResponse(BaseModel):
+    final_url: str
+    title: str
+    content: str
+    content_length: int
+    truncated: bool

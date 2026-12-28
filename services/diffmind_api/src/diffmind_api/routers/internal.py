@@ -3,10 +3,11 @@ from datetime import UTC, datetime
 from typing import Annotated
 
 from diffmind_core.db import Change, TrackedPage, User
-from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 
+from diffmind_api.audit import record_audit
 from diffmind_api.db import DbSessionDep
 from diffmind_api.helpers import (
     ask_page_question,
@@ -61,7 +62,9 @@ async def _get_user_by_tg_id(db_session: DbSessionDep, tg_id: int) -> User:
 @router.post(
     "/link", response_model=UserOut, dependencies=[Depends(verify_internal_token)]
 )
-async def link_telegram(req: InternalLinkRequest, db_session: DbSessionDep) -> User:
+async def link_telegram(
+    req: InternalLinkRequest, request: Request, db_session: DbSessionDep
+) -> User:
     now = datetime.now(UTC)
     result = await db_session.execute(
         select(User)
@@ -89,6 +92,12 @@ async def link_telegram(req: InternalLinkRequest, db_session: DbSessionDep) -> U
     user.tg_link_expires_at = None
     try:
         await db_session.flush()
+        await record_audit(
+            db_session,
+            user_id=user.id,
+            event="telegram_linked",
+            request=request,
+        )
         await db_session.commit()
     except IntegrityError as exc:
         await db_session.rollback()

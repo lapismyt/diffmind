@@ -20,6 +20,10 @@ class Settings(BaseSettings):
     jwt_secret: str = DEFAULT_JWT_SECRET
     totp_encryption_key: str = DEFAULT_TOTP_ENCRYPTION_KEY
     two_factor_challenge_ttl_seconds: int = 300
+    two_factor_trusted_device_days: int = 30
+    webauthn_rp_id: str | None = None
+    webauthn_rp_name: str = "DiffMind"
+    webauthn_challenge_ttl_seconds: int = 300
     access_token_ttl_minutes: int = 15
     refresh_token_ttl_days: int = 30
     refresh_reuse_grace_seconds: int = 5
@@ -73,6 +77,9 @@ class Settings(BaseSettings):
 
     metrics_enabled: bool = False
     metrics_token: str | None = None
+    otel_traces_enabled: bool = False
+    otel_exporter_otlp_endpoint: str = ""
+    otel_service_name: str = "diffmind-api"
 
     model_config = SettingsConfigDict(
         env_file=".env", env_file_encoding="utf-8", extra="ignore"

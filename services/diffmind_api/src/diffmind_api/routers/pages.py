@@ -23,13 +23,25 @@ from diffmind_api.helpers import (
     tags_by_page,
 )
 from diffmind_api.models import (
+    MAX_IMPORT_URLS,
     MAX_TAGS_PER_PAGE,
     CheckQueuedResponse,
     PageBulkRequest,
     PageBulkResponse,
     PageCreate,
+    PageImportRequest,
+    PageImportResponse,
+    PageImportSkipped,
     PageOut,
+    PagePreviewRequest,
+    PagePreviewResponse,
     PageUpdate,
+)
+from diffmind_api.page_import import (
+    MAX_PREVIEW_CHARS,
+    extract_bookmark_urls,
+    fetch_page_preview,
+    normalize_import_url,
 )
 from diffmind_api.rate_limit import enforce_rate_limit
 from diffmind_api.security import CurrentUserDep
@@ -163,9 +175,15 @@ async def create_page(
         display_name=req.display_name,
         folder_id=req.folder_id,
         selector=_clean_selector(req.selector),
+        wait_for_selector=req.wait_for_selector,
+        wait_after_load_ms=req.wait_after_load_ms,
+        scroll_page=req.scroll_page,
         ignore_patterns=req.ignore_patterns,
         interval_seconds=req.interval_seconds,
         notify_enabled=req.notify_enabled,
+        alert_condition=(
+            req.alert_condition.model_dump() if req.alert_condition else None
+        ),
         next_check_at=now,
     )
     db_session.add(page)
@@ -263,6 +281,125 @@ async def bulk_update_pages(
     return PageBulkResponse(updated=len(pages))
 
 
+@router.post("/import", response_model=PageImportResponse)
+async def import_pages(
+    req: PageImportRequest, user: CurrentUserDep, db_session: DbSessionDep
+) -> PageImportResponse:
+    await enforce_rate_limit(
+        "page-import:user",
+        str(user.id),
+        settings.rate_limit_checks_per_user_per_minute,
+        60,
+    )
+    await db_session.execute(
+        select(User.id).where(User.id == user.id).with_for_update()
+    )
+    existing_result = await db_session.execute(
+        select(TrackedPage.url).where(TrackedPage.user_id == user.id)
+    )
+    existing_urls = set(existing_result.scalars().all())
+    count_result = await db_session.execute(
+        select(func.count())
+        .select_from(TrackedPage)
+        .where(TrackedPage.user_id == user.id)
+    )
+    existing_count = int(count_result.scalar_one())
+    remaining = max(0, settings.max_pages_per_user - existing_count)
+    await get_owned_tags(db_session, user.id, req.tag_ids)
+    if req.folder_id is not None:
+        await get_owned_folder(db_session, user.id, req.folder_id)
+
+    raw_urls = list(req.urls)
+    if req.bookmarks_html:
+        raw_urls.extend(extract_bookmark_urls(req.bookmarks_html))
+
+    now = datetime.now(UTC)
+    created: list[TrackedPage] = []
+    skipped: list[PageImportSkipped] = []
+    seen: set[str] = set()
+    for raw in raw_urls[:MAX_IMPORT_URLS]:
+        normalized = normalize_import_url(raw)
+        if normalized is None:
+            skipped.append(
+                PageImportSkipped(url=raw.strip()[:2048], reason="Invalid URL")
+            )
+            continue
+        if normalized in seen:
+            continue
+        seen.add(normalized)
+        if normalized in existing_urls:
+            skipped.append(PageImportSkipped(url=normalized, reason="Already tracked"))
+            continue
+        if len(created) >= remaining:
+            skipped.append(
+                PageImportSkipped(url=normalized, reason="Page limit reached")
+            )
+            continue
+        page = TrackedPage(
+            user_id=user.id,
+            url=normalized,
+            folder_id=req.folder_id,
+            interval_seconds=req.interval_seconds,
+            notify_enabled=req.notify_enabled,
+            next_check_at=now,
+        )
+        db_session.add(page)
+        await db_session.flush()
+        for tag_id in req.tag_ids:
+            db_session.add(PageTag(page_id=page.id, tag_id=tag_id))
+        created.append(page)
+
+    await db_session.commit()
+    for page in created:
+        await db_session.refresh(page)
+    page_ids = [page.id for page in created]
+    tags = await tags_by_page(db_session, page_ids)
+    folders = await folders_by_page(db_session, created)
+    return PageImportResponse(
+        created=[
+            page_to_out(
+                page,
+                tags=tags.get(page.id, []),
+                folder=folders.get(page.id),
+            )
+            for page in created
+        ],
+        skipped=skipped,
+    )
+
+
+@router.post("/preview", response_model=PagePreviewResponse)
+async def preview_page(
+    req: PagePreviewRequest, user: CurrentUserDep
+) -> PagePreviewResponse:
+    await enforce_rate_limit(
+        "page-preview:user",
+        str(user.id),
+        settings.rate_limit_checks_per_user_per_minute,
+        60,
+    )
+    data = await fetch_page_preview(
+        url=str(req.url),
+        selector=req.selector,
+        ignore_patterns=req.ignore_patterns,
+        wait_for_selector=req.wait_for_selector,
+        wait_after_load_ms=req.wait_after_load_ms,
+        scroll_page=req.scroll_page,
+    )
+    content = str(data.get("content") or "")
+    truncated = len(content) > MAX_PREVIEW_CHARS
+    if truncated:
+        content = content[:MAX_PREVIEW_CHARS]
+    title = data.get("title")
+    return PagePreviewResponse(
+        final_url=str(data.get("final_url") or req.url),
+        title=title if isinstance(title, str) else "",
+        content=content,
+        content_length=len(str(data.get("content") or "")),
+        truncated=truncated,
+    )
+
+
 @router.get("/{page_id}", response_model=PageOut)
 async def get_page(
     page_id: int, user: CurrentUserDep, db_session: DbSessionDep
@@ -286,6 +423,11 @@ async def update_page(
     page = await get_owned_page(db_session, user.id, page_id)
     previous_selector = page.selector
     previous_patterns = list(page.ignore_patterns or [])
+    previous_render = (
+        page.wait_for_selector,
+        page.wait_after_load_ms,
+        bool(page.scroll_page),
+    )
 
     if "display_name" in req.model_fields_set:
         page.display_name = req.display_name
@@ -295,11 +437,26 @@ async def update_page(
         page.folder_id = req.folder_id
     if "selector" in req.model_fields_set:
         page.selector = _clean_selector(req.selector)
+    if "wait_for_selector" in req.model_fields_set:
+        page.wait_for_selector = req.wait_for_selector
+    if (
+        "wait_after_load_ms" in req.model_fields_set
+        and req.wait_after_load_ms is not None
+    ):
+        page.wait_after_load_ms = req.wait_after_load_ms
+    if "scroll_page" in req.model_fields_set and req.scroll_page is not None:
+        page.scroll_page = req.scroll_page
     if "ignore_patterns" in req.model_fields_set and req.ignore_patterns is not None:
         page.ignore_patterns = req.ignore_patterns
+    current_render = (
+        page.wait_for_selector,
+        page.wait_after_load_ms,
+        bool(page.scroll_page),
+    )
     if (
         page.selector != previous_selector
         or list(page.ignore_patterns or []) != previous_patterns
+        or current_render != previous_render
     ):
         # The next check must become a new baseline instead of being diffed
         # against text extracted with the previous settings.
@@ -319,6 +476,10 @@ async def update_page(
             db_session.add(PageTag(page_id=page.id, tag_id=tag_id))
     if "notify_enabled" in req.model_fields_set and req.notify_enabled is not None:
         await set_page_notify_enabled(db_session, page, req.notify_enabled)
+    if "alert_condition" in req.model_fields_set:
+        page.alert_condition = (
+            req.alert_condition.model_dump() if req.alert_condition else None
+        )
 
     await db_session.flush()
     await db_session.refresh(page)

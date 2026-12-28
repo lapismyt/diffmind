@@ -5,10 +5,13 @@ import uuid
 from contextlib import asynccontextmanager
 
 from diffmind_core.logging import configure_logging, request_id_var
+from diffmind_core.tracing import configure_tracing
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from sqlalchemy import text
 
@@ -18,12 +21,14 @@ from diffmind_api.metrics import HTTP_DURATION, HTTP_REQUESTS
 from diffmind_api.models import StatusResponse
 from diffmind_api.redis_client import close_redis, redis
 from diffmind_api.routers import (
+    admin,
     auth,
     changes,
     features,
     folders,
     internal,
     pages,
+    passkeys,
     tags,
     users,
 )
@@ -48,6 +53,16 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="diffmind-api-v1", lifespan=lifespan)
+_trace_provider = configure_tracing(
+    service_name=settings.otel_service_name,
+    enabled=settings.otel_traces_enabled,
+    endpoint=settings.otel_exporter_otlp_endpoint,
+)
+if _trace_provider is not None:
+    FastAPIInstrumentor.instrument_app(app, tracer_provider=_trace_provider)
+    SQLAlchemyInstrumentor().instrument(
+        engine=async_engine.sync_engine, tracer_provider=_trace_provider
+    )
 
 FIELD_LABELS = {
     "email": "Email",
@@ -282,6 +297,7 @@ async def metrics(request: Request):
 
 
 app.include_router(auth.router)
+app.include_router(passkeys.router)
 app.include_router(features.router)
 app.include_router(users.router)
 app.include_router(pages.router)
@@ -289,3 +305,4 @@ app.include_router(folders.router)
 app.include_router(tags.router)
 app.include_router(changes.router)
 app.include_router(internal.router)
+app.include_router(admin.router)
