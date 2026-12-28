@@ -14,29 +14,42 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chromiumoxide::BrowserConfig;
+use chromiumoxide::cdp::browser_protocol::browser::BrowserContextId;
 use chromiumoxide::cdp::browser_protocol::fetch::{
     ContinueRequestParams, EventRequestPaused, FailRequestParams,
 };
 use chromiumoxide::cdp::browser_protocol::network::ErrorReason;
+use chromiumoxide::cdp::browser_protocol::target::{
+    CreateBrowserContextParams, CreateTargetParams,
+};
 use chromiumoxide::listeners::EventStream;
 use futures::StreamExt;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::net::{TcpListener, lookup_host};
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinHandle;
 use tokio::time::{self, sleep};
 use tracing::{info, warn};
 use url::Url;
 
-#[derive(Clone)]
+struct SharedBrowser {
+    browser: Arc<chromiumoxide::Browser>,
+    handler_task: JoinHandle<()>,
+}
+
 struct AppState {
     chrome_executable: Option<PathBuf>,
     timeout: Duration,
     selector_timeout: Duration,
     settle_delay: Duration,
     allow_private_networks: bool,
+    browser: AsyncMutex<Option<SharedBrowser>>,
 }
+
+const MAX_WAIT_AFTER_LOAD_MS: u64 = 15_000;
+const MAX_SCROLL_STEPS: u32 = 50;
 
 #[derive(Debug, Deserialize)]
 struct CheckRequest {
@@ -45,6 +58,19 @@ struct CheckRequest {
     #[serde(default)]
     ignore_patterns: Vec<String>,
     previous_content: Option<String>,
+    #[serde(default)]
+    wait_for_selector: Option<String>,
+    #[serde(default)]
+    wait_after_load_ms: u64,
+    #[serde(default)]
+    scroll_page: bool,
+}
+
+struct RenderOptions<'a> {
+    selector: Option<&'a str>,
+    wait_for_selector: Option<&'a str>,
+    wait_after_load_ms: Duration,
+    scroll_page: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -302,11 +328,55 @@ fn spawn_request_interceptor(
     })
 }
 
+fn validate_wait_after_load_ms(value: u64) -> Result<Duration, ApiError> {
+    if value > MAX_WAIT_AFTER_LOAD_MS {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_wait",
+            format!("wait_after_load_ms must not exceed {MAX_WAIT_AFTER_LOAD_MS} ms"),
+        ));
+    }
+    Ok(Duration::from_millis(value))
+}
+
+fn scroll_script() -> String {
+    format!(
+        r"
+        (async () => {{
+            const step = Math.max(window.innerHeight || 600, 200);
+            let y = 0;
+            for (let i = 0; i < {MAX_SCROLL_STEPS}; i += 1) {{
+                const height = document.body ? document.body.scrollHeight : 0;
+                y = Math.min(y + step, height);
+                window.scrollTo(0, y);
+                await new Promise((resolve) => setTimeout(resolve, 150));
+                if (y >= height) {{
+                    break;
+                }}
+            }}
+            window.scrollTo(0, 0);
+            return y;
+        }})()
+        "
+    )
+}
+
+async fn scroll_to_bottom(page: &chromiumoxide::Page) -> Result<(), ApiError> {
+    page.evaluate(scroll_script()).await.map_err(|err| {
+        ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            "scroll_failed",
+            format!("Could not scroll page: {err}"),
+        )
+    })?;
+    Ok(())
+}
+
 async fn navigate_and_capture(
     page: &chromiumoxide::Page,
     state: &AppState,
     url: &str,
-    selector: Option<&str>,
+    options: &RenderOptions<'_>,
     blocked: &BlockedRequest,
 ) -> Result<(String, String), ApiError> {
     if let Err(err) = page.goto(url.to_string()).await {
@@ -324,12 +394,21 @@ async fn navigate_and_capture(
         }));
     }
 
-    if let Some(selector) = selector {
+    if let Some(wait_selector) = options.wait_for_selector {
+        wait_for_selector(page, wait_selector, state.selector_timeout).await?;
+    }
+
+    if let Some(selector) = options.selector {
         wait_for_selector(page, selector, state.selector_timeout).await?;
     }
 
-    // Give client-side scripts a brief moment to finish rendering.
-    sleep(state.settle_delay).await;
+    if options.scroll_page {
+        scroll_to_bottom(page).await?;
+    }
+
+    // Give client-side scripts a brief moment to finish rendering, then apply
+    // any per-page extra delay requested by the user.
+    sleep(state.settle_delay + options.wait_after_load_ms).await;
 
     let html = page.content().await.map_err(|err| {
         ApiError::new(
@@ -355,22 +434,17 @@ async fn navigate_and_capture(
     Ok((html, final_url))
 }
 
-async fn render_page(
-    state: &AppState,
-    url: &str,
-    selector: Option<&str>,
-) -> Result<(String, String), ApiError> {
+async fn launch_browser(state: &AppState) -> Result<SharedBrowser, ApiError> {
     let config = build_browser_config(state)?;
-    let (mut browser, mut handler) =
-        chromiumoxide::Browser::launch(config)
-            .await
-            .map_err(|err| {
-                ApiError::new(
-                    StatusCode::BAD_GATEWAY,
-                    "browser_launch_failed",
-                    format!("Could not launch headless browser: {err}"),
-                )
-            })?;
+    let (browser, mut handler) = chromiumoxide::Browser::launch(config)
+        .await
+        .map_err(|err| {
+            ApiError::new(
+                StatusCode::BAD_GATEWAY,
+                "browser_launch_failed",
+                format!("Could not launch headless browser: {err}"),
+            )
+        })?;
 
     let handler_task = tokio::spawn(async move {
         while let Some(event) = handler.next().await {
@@ -379,48 +453,124 @@ async fn render_page(
             }
         }
     });
+    Ok(SharedBrowser {
+        browser: Arc::new(browser),
+        handler_task,
+    })
+}
 
-    let page_result = async {
-        let page = Arc::new(browser.new_page("about:blank").await.map_err(|err| {
+struct BrowserPage {
+    page: chromiumoxide::Page,
+    browser: Arc<chromiumoxide::Browser>,
+    context_id: BrowserContextId,
+}
+
+impl BrowserPage {
+    async fn close(self) {
+        let _ = self.page.close().await;
+        let _ = self.browser.dispose_browser_context(self.context_id).await;
+    }
+}
+
+async fn create_isolated_page(
+    browser: &Arc<chromiumoxide::Browser>,
+) -> Result<BrowserPage, ApiError> {
+    let context_id = browser
+        .create_browser_context(CreateBrowserContextParams::default())
+        .await
+        .map_err(|err| {
             ApiError::new(
+                StatusCode::BAD_GATEWAY,
+                "browser_context_failed",
+                format!("Could not create browser context: {err}"),
+            )
+        })?;
+    let params = CreateTargetParams {
+        url: "about:blank".to_string(),
+        browser_context_id: Some(context_id.clone()),
+        ..Default::default()
+    };
+    match browser.new_page(params).await {
+        Ok(page) => Ok(BrowserPage {
+            page,
+            browser: Arc::clone(browser),
+            context_id,
+        }),
+        Err(err) => {
+            let _ = browser.dispose_browser_context(context_id).await;
+            Err(ApiError::new(
                 StatusCode::BAD_GATEWAY,
                 "browser_page_failed",
                 format!("Could not open browser page: {err}"),
-            )
-        })?);
+            ))
+        }
+    }
+}
 
-        let request_paused = page
-            .event_listener::<EventRequestPaused>()
-            .await
-            .map_err(|err| {
-                ApiError::new(
-                    StatusCode::BAD_GATEWAY,
-                    "request_interception_failed",
-                    format!("Could not enable request interception: {err}"),
-                )
-            })?;
-        let blocked: BlockedRequest = Arc::new(Mutex::new(None));
-        let intercept_task = spawn_request_interceptor(
-            Arc::clone(&page),
-            request_paused,
-            Arc::clone(&blocked),
-            state.allow_private_networks,
+async fn open_browser_page(state: &AppState) -> Result<BrowserPage, ApiError> {
+    let browser = {
+        let mut guard = state.browser.lock().await;
+        let healthy = matches!(
+            guard.as_ref(),
+            Some(shared) if !shared.handler_task.is_finished()
         );
+        if !healthy {
+            if let Some(mut broken) = guard.take() {
+                broken.handler_task.abort();
+                if let Some(browser) = Arc::get_mut(&mut broken.browser) {
+                    let _ = browser.close().await;
+                }
+            }
+            let shared = launch_browser(state).await?;
+            *guard = Some(shared);
+        }
+        Arc::clone(
+            &guard
+                .as_ref()
+                .ok_or_else(|| {
+                    ApiError::new(
+                        StatusCode::BAD_GATEWAY,
+                        "browser_unavailable",
+                        "Browser is not available",
+                    )
+                })?
+                .browser,
+        )
+    };
+    create_isolated_page(&browser).await
+}
 
-        let outcome = navigate_and_capture(&page, state, url, selector, &blocked).await;
+async fn render_page(
+    state: &AppState,
+    url: &str,
+    options: &RenderOptions<'_>,
+) -> Result<(String, String), ApiError> {
+    let browser_page = open_browser_page(state).await?;
+    let page = Arc::new(browser_page.page.clone());
 
-        intercept_task.abort();
-        let _ = page.as_ref().clone().close().await;
-        outcome
-    }
-    .await;
+    let request_paused = page
+        .event_listener::<EventRequestPaused>()
+        .await
+        .map_err(|err| {
+            ApiError::new(
+                StatusCode::BAD_GATEWAY,
+                "request_interception_failed",
+                format!("Could not enable request interception: {err}"),
+            )
+        })?;
+    let blocked: BlockedRequest = Arc::new(Mutex::new(None));
+    let intercept_task = spawn_request_interceptor(
+        Arc::clone(&page),
+        request_paused,
+        Arc::clone(&blocked),
+        state.allow_private_networks,
+    );
 
-    if let Err(err) = browser.close().await {
-        tracing::debug!(%err, "failed to close browser cleanly");
-    }
-    handler_task.abort();
+    let outcome = navigate_and_capture(&page, state, url, options, &blocked).await;
 
-    page_result
+    intercept_task.abort();
+    browser_page.close().await;
+    outcome
 }
 
 async fn check(
@@ -450,6 +600,12 @@ async fn check(
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty());
+    let wait_for_selector = request
+        .wait_for_selector
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let wait_after_load_ms = validate_wait_after_load_ms(request.wait_after_load_ms)?;
     let ignore_patterns = request
         .ignore_patterns
         .iter()
@@ -457,7 +613,13 @@ async fn check(
         .filter(|pattern| !pattern.is_empty())
         .collect::<Vec<_>>();
 
-    let (html, final_url) = time::timeout(state.timeout, render_page(&state, url, selector))
+    let options = RenderOptions {
+        selector,
+        wait_for_selector,
+        wait_after_load_ms,
+        scroll_page: request.scroll_page,
+    };
+    let (html, final_url) = time::timeout(state.timeout, render_page(&state, url, &options))
         .await
         .map_err(|_| {
             ApiError::new(
@@ -544,6 +706,7 @@ async fn main() {
         selector_timeout: Duration::from_secs(8),
         settle_delay: Duration::from_millis(600),
         allow_private_networks,
+        browser: AsyncMutex::new(None),
     });
 
     let app = Router::new()
@@ -605,6 +768,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(filtered, "Price: 100\nIn stock");
+    }
+
+    #[test]
+    fn validates_wait_after_load() {
+        assert_eq!(
+            validate_wait_after_load_ms(0).unwrap(),
+            Duration::from_millis(0)
+        );
+        assert_eq!(
+            validate_wait_after_load_ms(MAX_WAIT_AFTER_LOAD_MS)
+                .unwrap()
+                .as_millis(),
+            u128::from(MAX_WAIT_AFTER_LOAD_MS)
+        );
+        let error = validate_wait_after_load_ms(MAX_WAIT_AFTER_LOAD_MS + 1).unwrap_err();
+        assert_eq!(error.code, "invalid_wait");
     }
 
     #[test]
