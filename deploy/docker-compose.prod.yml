@@ -37,6 +37,7 @@ services:
   api:
     <<: *python-common
     environment:
+      <<: *common-env
       OTEL_SERVICE_NAME: diffmind-api
     command: >
       sh -c "alembic upgrade head &&
@@ -67,6 +68,7 @@ services:
   worker:
     <<: *python-common
     environment:
+      <<: *common-env
       OTEL_SERVICE_NAME: diffmind-worker
     command: >
       taskiq worker diffmind_worker.broker:broker diffmind_worker.tasks
@@ -88,6 +90,7 @@ services:
   scheduler:
     <<: *python-common
     environment:
+      <<: *common-env
       OTEL_SERVICE_NAME: diffmind-worker
     command: python -m diffmind_worker.scheduler
     depends_on:

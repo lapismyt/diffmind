@@ -108,6 +108,7 @@ services:
       granian --interface asgi diffmind_api.main:app
       --host 0.0.0.0 --port 8000 --loop uvloop"
     environment:
+      <<: *common-env
       OTEL_SERVICE_NAME: diffmind-api
     ports:
       - "8000:8000"
@@ -137,6 +138,7 @@ services:
       taskiq worker diffmind_worker.broker:broker diffmind_worker.tasks
       --workers 1 --log-level INFO
     environment:
+      <<: *common-env
       OTEL_SERVICE_NAME: diffmind-worker
     depends_on:
       api:
@@ -156,6 +158,7 @@ services:
     <<: *python-common
     command: python -m diffmind_worker.scheduler
     environment:
+      <<: *common-env
       OTEL_SERVICE_NAME: diffmind-worker
     depends_on:
       api:

@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 from diffmind_api.main import app
+from diffmind_api.settings import settings as api_settings
 from diffmind_core.db import (
     Change,
     EmailMessage,
@@ -15,7 +16,7 @@ from diffmind_worker import scheduler as scheduler_module
 from diffmind_worker.db import async_engine, async_session_maker
 from sqlalchemy import text
 
-INTERNAL_HEADERS = {"X-Internal-Token": "test-internal-token"}
+INTERNAL_HEADERS = {"X-Internal-Token": api_settings.internal_token}
 
 
 @pytest.fixture

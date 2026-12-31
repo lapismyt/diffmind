@@ -192,7 +192,7 @@ jobs:
           docker build -t diffmind-scraper:ci -f services/scraper/Dockerfile .
           docker build -t diffmind-frontend:ci -f frontend/Dockerfile .
       - name: Scan API image
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.28.0
         with:
           image-ref: diffmind-api:ci
           format: table
@@ -200,7 +200,7 @@ jobs:
           ignore-unfixed: true
           severity: HIGH,CRITICAL
       - name: Scan scraper image
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.28.0
         with:
           image-ref: diffmind-scraper:ci
           format: table
@@ -208,7 +208,7 @@ jobs:
           ignore-unfixed: true
           severity: HIGH,CRITICAL
       - name: Scan frontend image
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.28.0
         with:
           image-ref: diffmind-frontend:ci
           format: table
