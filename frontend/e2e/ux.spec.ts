@@ -99,7 +99,7 @@ test("search shortcut, clear action, settings navigation and password toggles", 
   ).toBeVisible();
 
   const nav = page.getByRole("navigation", { name: "Settings sections" });
-  await expect(nav.getByRole("link")).toHaveCount(6);
+  await expect(nav.getByRole("link")).toHaveCount(9);
   await nav.getByRole("link", { name: "Danger zone" }).click();
   await expect(page).toHaveURL(/#danger-zone$/);
   await expect(

@@ -38,8 +38,8 @@ async function signInWithPassword(
   email: string,
   password = "password123",
 ) {
-  await page.getByLabel("Email").fill(email);
-  await page.getByLabel("Password").fill(password);
+  await page.getByLabel("Email", { exact: true }).fill(email);
+  await page.getByLabel("Password", { exact: true }).fill(password);
   await page
     .locator("form")
     .getByRole("button", { name: "Sign in", exact: true })

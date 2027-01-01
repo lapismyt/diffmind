@@ -134,6 +134,13 @@ jobs:
       RATE_LIMIT_EMAIL_PER_IP_PER_HOUR: "100"
       RATE_LIMIT_REFRESH_PER_IP_PER_MINUTE: "1000"
       RATE_LIMIT_PASSWORD_RESET_PER_IP_PER_MINUTE: "100"
+      RATE_LIMIT_VERIFY_PER_IP_PER_MINUTE: "100"
+      RATE_LIMIT_2FA_PER_IP_PER_MINUTE: "100"
+      RATE_LIMIT_2FA_PER_USER_PER_MINUTE: "100"
+      RATE_LIMIT_2FA_MANAGE_PER_USER_PER_MINUTE: "100"
+      RATE_LIMIT_PASSWORD_CHANGE_PER_USER_PER_MINUTE: "100"
+      RATE_LIMIT_AI_PER_USER_PER_HOUR: "1000"
+      RATE_LIMIT_CHECKS_PER_USER_PER_MINUTE: "100"
       E2E_BASE_URL: http://localhost:8080
       MAILPIT_URL: http://localhost:8025
     steps:
@@ -192,7 +199,7 @@ jobs:
           docker build -t diffmind-scraper:ci -f services/scraper/Dockerfile .
           docker build -t diffmind-frontend:ci -f frontend/Dockerfile .
       - name: Scan API image
-        uses: aquasecurity/trivy-action@v0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: diffmind-api:ci
           format: table
@@ -200,7 +207,7 @@ jobs:
           ignore-unfixed: true
           severity: HIGH,CRITICAL
       - name: Scan scraper image
-        uses: aquasecurity/trivy-action@v0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: diffmind-scraper:ci
           format: table
@@ -208,7 +215,7 @@ jobs:
           ignore-unfixed: true
           severity: HIGH,CRITICAL
       - name: Scan frontend image
-        uses: aquasecurity/trivy-action@v0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: diffmind-frontend:ci
           format: table
