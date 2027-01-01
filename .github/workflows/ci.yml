@@ -195,9 +195,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build container images
         run: |
-          docker build -t diffmind-api:ci -f services/diffmind_api/Dockerfile .
-          docker build -t diffmind-scraper:ci -f services/scraper/Dockerfile .
-          docker build -t diffmind-frontend:ci -f frontend/Dockerfile .
+          docker build --sbom=false --provenance=false -t diffmind-api:ci -f services/diffmind_api/Dockerfile .
+          docker build --sbom=false --provenance=false -t diffmind-scraper:ci -f services/scraper/Dockerfile .
+          docker build --sbom=false --provenance=false -t diffmind-frontend:ci -f frontend/Dockerfile .
       - name: Scan API image
         uses: aquasecurity/trivy-action@v0.36.0
         with:

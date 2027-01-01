@@ -19,8 +19,7 @@ COPY packages ./packages
 COPY services ./services
 COPY migrations ./migrations
 
-RUN uv sync --frozen --no-dev --all-packages \
-    && python -m pip uninstall -y setuptools
+RUN uv sync --frozen --no-dev --all-packages
 
 ENV PATH="/app/.venv/bin:$PATH"
 
