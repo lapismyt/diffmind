@@ -20,7 +20,7 @@ COPY services ./services
 COPY migrations ./migrations
 
 RUN uv sync --frozen --no-dev --all-packages \
-    && python -m pip install --no-cache-dir --upgrade "setuptools>=78.1.1"
+    && python -m pip uninstall -y setuptools
 
 ENV PATH="/app/.venv/bin:$PATH"
 
