@@ -19,7 +19,8 @@ COPY packages ./packages
 COPY services ./services
 COPY migrations ./migrations
 
-RUN uv sync --frozen --no-dev --all-packages
+RUN uv sync --frozen --no-dev --all-packages \
+    && python -m pip install --no-cache-dir --upgrade "setuptools>=78.1.1"
 
 ENV PATH="/app/.venv/bin:$PATH"
 

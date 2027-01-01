@@ -21,7 +21,7 @@ test("create, edit comparison settings, pause, resume and delete a page", async 
     page.getByRole("heading", { name: "Comparison settings" }),
   ).toBeVisible();
 
-  await page.getByLabel("CSS selector").fill("#content");
+  await page.getByLabel("CSS selector", { exact: true }).fill("#content");
   await page.getByLabel("Ignore patterns").fill("^Updated:");
   await page.getByRole("button", { name: "Save comparison settings" }).click();
   await expect(page.getByText("Selector and ignore patterns updated.")).toBeVisible();
