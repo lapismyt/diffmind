@@ -19,7 +19,10 @@ COPY packages ./packages
 COPY services ./services
 COPY migrations ./migrations
 
-RUN uv sync --frozen --no-dev --all-packages
+RUN uv sync --frozen --no-dev --all-packages \
+    && rm -rf /root/.cache/uv \
+    && rm -f /usr/local/lib/python*/site-packages/pip/_vendor/bom.cdx.json \
+    && find /app/.venv -type d -name sboms -prune -exec rm -rf {} +
 
 ENV PATH="/app/.venv/bin:$PATH"
 
